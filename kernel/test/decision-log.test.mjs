@@ -298,8 +298,21 @@ test("entry ids match the schema's Crockford ULID, sort by time, and do not repe
   for (const id of ids) assert.match(id, /^dl_[0-9A-HJKMNP-TV-Z]{26}$/);
   assert.equal(new Set(ids).size, ids.length, "400 ids in the same millisecond must not collide");
   assert.ok(ids[0].slice(3, 13) < ids[1].slice(3, 13), "the 10-char time prefix sorts");
-  assert.throws(() => newDecisionEntryId(1.5), RangeError);
-  assert.throws(() => newDecisionEntryId(2 ** 48), RangeError);
+  // A bad timestamp is a *coded* refusal, like every other in this package — not a
+  // bare `RangeError`, which carries no `code` and so is indistinguishable from a
+  // genuine bug to a caller that dispatches on `err.code`.
+  for (const bad of [1.5, 2 ** 48, -1]) {
+    let caught;
+    try {
+      newDecisionEntryId(bad);
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught, `newDecisionEntryId(${bad}) must refuse`);
+    assert.equal(caught.name, "KernelDecisionLogError", "coded, not a bare RangeError");
+    assert.equal(caught.code, DECISION_LOG_CODES.entryId, "carries the stable entryId code");
+    assert.ok(caught.remedy.length > 0, "carries a remedy");
+  }
   assert.equal(validateAjv({ ...draft(), sequence: 0, prevEntryHash: "" }), true, "generated ids satisfy the JSON Schema too");
 });
 

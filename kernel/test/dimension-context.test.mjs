@@ -195,6 +195,119 @@ test("the cross-implementation fixture reproduces byte for byte", () => {
   assert.equal(context.totals.verified + context.totals.unverified, context.totals.planned);
 });
 
+// The totals are a claim ABOUT the lists, and the read validator enforces it.
+// `dimensionContext()` always emits self-consistent totals, so only a stored
+// context read back through `parseDimensionContext` can carry a lie — which is
+// exactly the untrusted path the `parse*` functions exist to guard.
+test("a totals.verified count that overstates the verified entries is refused", () => {
+  // Two planned dimensions but only one carries status "verified", while the
+  // totals claim two: the arithmetic (verified + unverified === planned) and the
+  // per-entry evidence checks both hold, so only tying the count to the status
+  // words catches it.
+  assert.throws(
+    () =>
+      parseDimensionContext({
+        planned: [
+          { id: "a", status: "verified", evidence: { decisions: 1 } },
+          { id: "b", status: "unverified", evidence: { decisions: 0 } }
+        ],
+        unplanned: [],
+        totals: { planned: 2, verified: 2, unverified: 0, unplanned: 0, decisions: 1 }
+      }),
+    KernelSchemaError
+  );
+});
+
+test("a totals block that overstates verified coverage is refused on the read path", () => {
+  assert.throws(
+    () =>
+      parseDimensionContext({
+        planned: [
+          { id: "a", status: "verified", evidence: { decisions: 1 } },
+          { id: "b", status: "unverified", evidence: { decisions: 0 } }
+        ],
+        unplanned: [],
+        totals: { planned: 2, verified: 2, unverified: 0, unplanned: 0, decisions: 1 }
+      }),
+    KernelSchemaError
+  );
+});
+
+test("a totals.decisions that disagrees with the entries is refused", () => {
+  assert.throws(
+    () =>
+      parseDimensionContext({
+        planned: [
+          { id: "a", status: "verified", evidence: { decisions: 1 } },
+          { id: "b", status: "unverified", evidence: { decisions: 0 } }
+        ],
+        unplanned: [],
+        totals: { planned: 2, verified: 1, unverified: 1, unplanned: 0, decisions: 99 }
+      }),
+    KernelSchemaError
+  );
+});
+
+test("a totals.planned that disagrees with the list length is refused", () => {
+  assert.throws(
+    () =>
+      parseDimensionContext({
+        planned: [{ id: "a", status: "verified", evidence: { decisions: 1 } }],
+        unplanned: [],
+        totals: { planned: 5, verified: 1, unverified: 4, unplanned: 0, decisions: 1 }
+      }),
+    KernelSchemaError
+  );
+});
+
+test("a totals.unplanned that disagrees with the unplanned list is refused", () => {
+  assert.throws(
+    () =>
+      parseDimensionContext({
+        planned: [{ id: "a", status: "verified", evidence: { decisions: 1 } }],
+        unplanned: [{ id: "b", status: "unplanned", evidence: { decisions: 2 } }],
+        totals: { planned: 1, verified: 1, unverified: 0, unplanned: 3, decisions: 3 }
+      }),
+    KernelSchemaError
+  );
+});
+
+test("a status word that contradicts its own evidence is refused", () => {
+  // marked verified but recorded nothing — a reporter reading the status prints
+  // coverage the evidence refutes
+  assert.throws(
+    () =>
+      parseDimensionContext({
+        planned: [{ id: "a", status: "verified", evidence: { decisions: 0 } }],
+        unplanned: [],
+        totals: { planned: 1, verified: 0, unverified: 1, unplanned: 0, decisions: 0 }
+      }),
+    KernelSchemaError
+  );
+  // marked unverified but recorded a decision — the inverse lie
+  assert.throws(
+    () =>
+      parseDimensionContext({
+        planned: [{ id: "a", status: "unverified", evidence: { decisions: 2 } }],
+        unplanned: [],
+        totals: { planned: 1, verified: 1, unverified: 0, unplanned: 0, decisions: 2 }
+      }),
+    KernelSchemaError
+  );
+});
+
+test("an unplanned-list entry that is not status unplanned is refused", () => {
+  assert.throws(
+    () =>
+      parseDimensionContext({
+        planned: [{ id: "a", status: "verified", evidence: { decisions: 1 } }],
+        unplanned: [{ id: "b", status: "verified", evidence: { decisions: 1 } }],
+        totals: { planned: 1, verified: 2, unverified: 0, unplanned: 0, decisions: 2 }
+      }),
+    KernelSchemaError
+  );
+});
+
 
 test("unplanned ids are sorted so two implementations emit the same bytes", () => {
   const first = dimensionContext({

@@ -112,11 +112,103 @@ export const DimensionContextTotalsSchema = z.strictObject({
 });
 export type DimensionContextTotals = z.infer<typeof DimensionContextTotalsSchema>;
 
-export const DimensionContextSchema = z.strictObject({
-  planned: z.array(DimensionContextEntrySchema),
-  unplanned: z.array(DimensionContextEntrySchema),
-  totals: DimensionContextTotalsSchema
-});
+export const DimensionContextSchema = z
+  .strictObject({
+    planned: z.array(DimensionContextEntrySchema),
+    unplanned: z.array(DimensionContextEntrySchema),
+    totals: DimensionContextTotalsSchema
+  })
+  .superRefine((context, ctx) => {
+    // The totals are a claim ABOUT the lists, not free-standing fields: a stored
+    // `totals` that disagrees with the entries it summarises is a context that
+    // certifies coverage it does not have. `dimensionContext()` always emits
+    // self-consistent totals, so only the read path (`parseDimensionContext`)
+    // can receive a lie — which is exactly the untrusted path this validator
+    // exists to guard. `verified + unverified === planned` is the invariant the
+    // module doc promises a caller may assert, so the validator asserts it.
+    const { planned, unplanned, totals } = context;
+    if (totals.planned !== planned.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["totals", "planned"],
+        message: `totals.planned is ${totals.planned} but the planned list holds ${planned.length} dimension(s)`
+      });
+    }
+    if (totals.verified + totals.unverified !== totals.planned) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["totals"],
+        message: `verified (${totals.verified}) + unverified (${totals.unverified}) must equal planned (${totals.planned})`
+      });
+    }
+    if (totals.unplanned !== unplanned.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["totals", "unplanned"],
+        message: `totals.unplanned is ${totals.unplanned} but the unplanned list holds ${unplanned.length} dimension(s)`
+      });
+    }
+    // The verified/unverified counts must be the counts of the status words on
+    // the planned entries, not just numbers that happen to sum to planned. A
+    // totals block claiming two verified dimensions while only one planned entry
+    // is marked verified overstates coverage that was never recorded.
+    const verifiedStatuses = planned.filter((entry) => entry.status === "verified").length;
+    const unverifiedStatuses = planned.filter((entry) => entry.status === "unverified").length;
+    if (totals.verified !== verifiedStatuses) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["totals", "verified"],
+        message: `totals.verified is ${totals.verified} but ${verifiedStatuses} planned dimension(s) carry status "verified"`
+      });
+    }
+    if (totals.unverified !== unverifiedStatuses) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["totals", "unverified"],
+        message: `totals.unverified is ${totals.unverified} but ${unverifiedStatuses} planned dimension(s) carry status "unverified"`
+      });
+    }
+    const recordedDecisions =
+      planned.reduce((sum, entry) => sum + entry.evidence.decisions, 0) +
+      unplanned.reduce((sum, entry) => sum + entry.evidence.decisions, 0);
+    if (totals.decisions !== recordedDecisions) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["totals", "decisions"],
+        message: `totals.decisions is ${totals.decisions} but the entries record ${recordedDecisions} decision(s) in total`
+      });
+    }
+    // Every planned entry named `verified` must actually carry a recorded
+    // decision, and every `unverified` must carry none — otherwise the status
+    // word and the evidence it is read from disagree, and a reporter reading the
+    // status prints coverage the evidence refutes.
+    planned.forEach((entry, index) => {
+      const hasDecision = entry.evidence.decisions >= 1;
+      if (entry.status === "verified" && !hasDecision) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["planned", index, "status"],
+          message: `dimension "${entry.id}" is marked verified but records ${entry.evidence.decisions} decision(s)`
+        });
+      }
+      if (entry.status === "unverified" && hasDecision) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["planned", index, "status"],
+          message: `dimension "${entry.id}" is marked unverified but records ${entry.evidence.decisions} decision(s)`
+        });
+      }
+    });
+    unplanned.forEach((entry, index) => {
+      if (entry.status !== "unplanned") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["unplanned", index, "status"],
+          message: `an entry in the unplanned list must carry status "unplanned", got "${entry.status}"`
+        });
+      }
+    });
+  });
 export type DimensionContext = z.infer<typeof DimensionContextSchema>;
 
 /** What a caller supplies: the plan, plus what the engine recorded per id. */

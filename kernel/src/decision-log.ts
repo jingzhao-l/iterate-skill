@@ -37,6 +37,7 @@ export const DECISION_LOG_CODES = {
   location: "KERNEL_E_DECISION_LOG_LOCATION",
   write: "KERNEL_E_DECISION_LOG_WRITE",
   draft: "KERNEL_E_DECISION_LOG_DRAFT",
+  entryId: "KERNEL_E_DECISION_LOG_ENTRY_ID",
 } as const;
 
 export type KernelDecisionLogCode = (typeof DECISION_LOG_CODES)[keyof typeof DECISION_LOG_CODES];
@@ -131,7 +132,16 @@ const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
  */
 export function newDecisionEntryId(timestampMs: number = Date.now()): string {
   if (!Number.isInteger(timestampMs) || timestampMs < 0 || timestampMs > 0xffffffffffff) {
-    throw new RangeError(`entryId timestamp must be an integer in [0, 2^48): got ${timestampMs}`);
+    // Coded, not a bare RangeError: every other refusal in this package carries
+    // `code` + `message` + `remedy` so a caller can act without reading this
+    // file, and a caller that dispatches on `err.code` gets `undefined` for a
+    // raw RangeError — unable to tell a bad timestamp from a genuine bug.
+    throw new KernelDecisionLogError(
+      DECISION_LOG_CODES.entryId,
+      "",
+      `entryId timestamp must be an integer in [0, 2^48): got ${timestampMs}`,
+      "pass the millisecond instant the decision was made (Date.now() or an event time); the id's 48-bit timestamp field cannot carry a negative, fractional, or >= 2^48 value"
+    );
   }
   let out = "";
   let value = timestampMs;
