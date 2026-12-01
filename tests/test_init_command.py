@@ -48,6 +48,42 @@ def _run(root: Path, *extra: str) -> int:
     return cli_main(["init", "-p", str(root), "--no-banner", *extra])
 
 
+def test_json_output_suppresses_tty_spinner(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """`init --json` must not let the interactive spinner corrupt stdout.
+
+    ``tui.status`` is a no-op on non-TTY stdout, so CI never saw this; in a
+    real terminal it emitted cursor-control sequences *before* the JSON
+    document, breaking the global "stdout holds exactly one JSON document"
+    contract. The spinner must be skipped whenever ``--json`` is set.
+    """
+    _make_python_project(tmp_path)
+    calls: list[str] = []
+
+    class _Status:
+        def __init__(self, message: str) -> None:
+            calls.append(message)
+
+        def __enter__(self):
+            print("SPINNER-CONTROL-SEQUENCE")
+
+        def __exit__(self, *exc) -> bool:
+            return False
+
+    monkeypatch.setattr(cli.tui, "is_interactive", True)
+    monkeypatch.setattr(cli.tui, "status", _Status)
+    capsys.readouterr()
+
+    code = cli_main(["init", "--json", "--yes", "-p", str(tmp_path)])
+    out = capsys.readouterr().out
+
+    assert code == 0
+    assert calls == []
+    assert "SPINNER" not in out
+    json.loads(out)
+
+
 class TestFreshProject:
     def test_yes_writes_both_artifacts_with_scan_defaults(
         self, tmp_path: Path, capsys

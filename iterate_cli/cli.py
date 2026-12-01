@@ -1731,7 +1731,15 @@ def _cmd_init(
     if goal is not None and not goal.strip():
         return _init_failure("--goal must not be empty.", json_output, code=2)
 
-    with tui.status("正在扫描项目 / Scanning project..."):
+    # A TTY spinner writes control sequences to stdout, which would corrupt the
+    # "exactly one JSON document" promise of `init --json` (non-TTY is already
+    # a no-op inside tui.status, so CI never saw this).
+    status = (
+        contextlib.nullcontext()
+        if json_output
+        else tui.status("正在扫描项目 / Scanning project...")
+    )
+    with status:
         scan = scan_project(project_root)
     dimensions = suggest_dimensions(scan)
     validation_commands = suggest_validation_commands(scan)
