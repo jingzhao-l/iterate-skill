@@ -116,7 +116,10 @@ def test_append_adds_trailing_newline(tmp_path: Path) -> None:
     assert target.read_text(encoding="utf-8") == "line1\nline2\n"
 
 
-def test_append_without_path_returns_none() -> None:
+def test_append_without_path_returns_none(monkeypatch) -> None:
+    # GitHub Actions sets GITHUB_STEP_SUMMARY for every step, so a bare call
+    # there would append to the real run-summary file and return its path.
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert append_github_summary("x") is None
 
 
