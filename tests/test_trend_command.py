@@ -196,6 +196,12 @@ class TestList:
         assert code == 1
         assert "could not read" in json.loads(out)["error"]
 
+    def test_state_dir_that_is_a_file_is_reported(self, tmp_path: Path) -> None:
+        (tmp_path / TREND_DIR).write_text("not a directory\n", encoding="utf-8")
+        code, out, _err = _run(tmp_path, "--json")
+        assert code == 1
+        assert "not a directory" in json.loads(out)["error"]
+
     def test_limit_keeps_newest_entries(self, tmp_path: Path) -> None:
         _write_entries(
             tmp_path,
@@ -341,6 +347,12 @@ class TestCliWiring:
             cli_main(["trend", "bogus", "-p", str(tmp_path)])
         assert exc.value.code == 2
         assert run_trend(tmp_path, "bogus", json_output=True) == 2
+
+    def test_action_typo_suggests_the_closest_verb(self, tmp_path: Path) -> None:
+        err = io.StringIO()
+        with pytest.raises(SystemExit), contextlib.redirect_stderr(err):
+            cli_main(["trend", "recrod", "-p", str(tmp_path)])
+        assert "did you mean 'record'" in err.getvalue()
 
     def test_json_record_then_list_roundtrip(self, tmp_path: Path) -> None:
         code, out, _err = _run(tmp_path, "record", "--json")

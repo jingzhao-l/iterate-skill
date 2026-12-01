@@ -194,6 +194,11 @@ def load_entries(project_root: Path) -> tuple[list[dict[str, Any]], int]:
         report an actionable error instead of pretending history is empty.
     """
     path = trend_path(project_root)
+    if path.parent.exists() and not path.parent.is_dir():
+        # `.iterate` exists but is a file: without this, `list` would render an
+        # empty history and tell the user to `record`, which then fails with a
+        # raw "Not a directory" from the OS.
+        raise OSError(f"{path.parent} exists but is not a directory")
     if not path.is_file():
         return [], 0
     text = path.read_text(encoding="utf-8", errors="replace")
