@@ -163,7 +163,7 @@ class TestGuardPrecheck:
 
     def test_dirty_worktree_fails(self, tmp_path, monkeypatch) -> None:
         project = _make_project(tmp_path)
-        monkeypatch.setattr("iterate_cli.guard._git_root", lambda _root: project)
+        monkeypatch.setattr("iterate_cli.guard._git_root", lambda _root: (project, ""))
         monkeypatch.setattr(
             "iterate_cli.guard._git_worktree_is_clean",
             lambda _root: (False, "1 tracked change(s)"),
@@ -174,13 +174,54 @@ class TestGuardPrecheck:
 
     def test_clean_worktree_passes(self, tmp_path, monkeypatch) -> None:
         project = _make_project(tmp_path)
-        monkeypatch.setattr("iterate_cli.guard._git_root", lambda _root: project)
+        monkeypatch.setattr("iterate_cli.guard._git_root", lambda _root: (project, ""))
         monkeypatch.setattr(
             "iterate_cli.guard._git_worktree_is_clean", lambda _root: (True, "worktree clean")
         )
         result = run_guard_precheck(project, [])
         assert result.passed is True
         assert any(label == "git clean" and ok for label, ok, _ in result.items)
+
+    def test_git_status_timeout_is_reported_as_skipped(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A slow `git status` must not fail the gate with a generic error.
+
+        Large monorepos / network filesystems can exceed the 10s budget. The
+        user has not been shown a dirty worktree, so the check reports
+        "skipped" (pass) with the timeout in the detail instead of claiming
+        "git status failed".
+        """
+        import subprocess
+
+        from iterate_cli.guard import _git_worktree_is_clean
+
+        def _timeout(*args, **kwargs):
+            raise subprocess.TimeoutExpired(cmd="git status", timeout=10)
+
+        monkeypatch.setattr("iterate_cli.guard.subprocess.run", _timeout)
+        clean, detail = _git_worktree_is_clean(tmp_path)
+        assert clean is True
+        assert "timed out" in detail
+        assert "skipped" in detail
+
+    def test_git_rev_parse_timeout_is_skipped_not_no_repo(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A timed-out rev-parse must say so, not pretend the project has no repo."""
+        import subprocess
+
+        from iterate_cli.guard import _git_root
+
+        def _timeout(*args, **kwargs):
+            raise subprocess.TimeoutExpired(cmd="git rev-parse", timeout=10)
+
+        monkeypatch.setattr("iterate_cli.guard.subprocess.run", _timeout)
+        monkeypatch.setattr("iterate_cli.guard.shutil.which", lambda _name: "/usr/bin/git")
+        root, note = _git_root(tmp_path)
+        assert root is None
+        assert "timed out" in note
+        assert "skipped" in note
 
     def test_corrupt_config_fails(self, tmp_path) -> None:
         project = _make_project(tmp_path)
