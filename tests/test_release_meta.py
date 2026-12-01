@@ -80,17 +80,19 @@ def test_five_version_sources_agree() -> None:
 
 
 #: Minors in the shared ``v3.<m>.0`` tag namespace claimed by the iterate-plugin
-#: line rather than the skill. The plugin line released 3.17.0 / 3.18.0 in this
-#: shared repo (tags ``v3.17.0`` / ``v3.18.0`` point at plugin release commits),
-#: so the skill's CHANGELOG jumps 3.16.0 -> 3.19.0 without headings for them.
-#: This is a fixed historical fact of the shared repo, kept as a documented
-#: constant because a shallow CI checkout does not fetch the plugin tags (they
-#: point off main's first-parent history); deriving the set from ``git tag``
-#: there would return nothing and wrongly demand the absent headings. The
-#: plugin task maintains its own version line in its distribution repo and does
-#: not extend this set unless a future skill release again skips a plugin-claimed
-#: minor.
-_PLUGIN_OCCUPIED_MINORS: frozenset[int] = frozenset({17, 18})
+#: line rather than the skill. The plugin line released 3.17.0 / 3.18.0 and
+#: later 3.21.0 / 3.22.0 in this shared repo (those tags point at plugin release
+#: commits), so the skill's CHANGELOG legitimately has no headings for them.
+#: 3.23.0 is reserved for the plugin's in-flight release (its trend feature is
+#: annotated "Before v3.23"), so the skill must not claim that tag either; the
+#: skill's 2026-12-01 minor therefore lands on 3.24.0.
+#: This is a fixed fact of the shared repo, kept as a documented constant
+#: because a shallow CI checkout does not fetch the plugin tags (they point off
+#: main's first-parent history); deriving the set from ``git tag`` there would
+#: return nothing and wrongly demand the absent headings. The plugin task
+#: maintains its own version line in its distribution repo and does not extend
+#: this set unless a future skill release again skips a plugin-claimed minor.
+_PLUGIN_OCCUPIED_MINORS: frozenset[int] = frozenset({17, 18, 21, 22, 23})
 
 
 def _plugin_occupied_minors() -> set[int]:
@@ -200,7 +202,7 @@ def test_plugin_occupied_minor_is_not_demanded() -> None:
     # The documented set must always be present (the plugin tags are a fixed
     # fact of this shared repo; a silent tag deletion must not turn the check
     # back into a contiguity demand).
-    assert {17, 18} <= occupied, f"expected iterate-plugin minors, got {occupied}"
+    assert {17, 18, 21, 22, 23} <= occupied, f"expected iterate-plugin minors, got {occupied}"
     changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     missing_minors, missing_patches = _version_chain_gaps(changelog)
     assert missing_minors == []
@@ -223,7 +225,7 @@ def test_plugin_occupied_minors_documented_set_survives_no_tags(monkeypatch) -> 
         lambda *a, **k: subprocess.CompletedProcess(a[0], 0, stdout="", stderr=""),
     )
     occupied = _plugin_occupied_minors()
-    assert occupied == {17, 18}
+    assert occupied == {17, 18, 21, 22, 23}
     changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     missing_minors, _ = _version_chain_gaps(changelog)
     assert missing_minors == []
