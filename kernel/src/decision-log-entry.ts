@@ -57,7 +57,8 @@ export const PAYLOAD_MAX_CANONICAL_LENGTH = 8192;
 export const PAYLOAD_RESERVED_KEYS = ["__proto__"] as const;
 
 /**
- * Which keys of a RAW payload value this package cannot carry as data.
+ * Which keys of a RAW payload value this package cannot carry as data, at any
+ * nesting depth.
  *
  * The check has to see the input before `z.record` copies it: zod 4's record
  * assigns with `out[key] = value` and, for `__proto__` specifically, does not even
@@ -65,73 +66,58 @@ export const PAYLOAD_RESERVED_KEYS = ["__proto__"] as const;
  * placed after it can only ever see the two keys that assignment does store.
  * `buildDecisionLogEntry` and `parseDecisionLogEntry` therefore check the raw
  * value, and this module's schema keeps the refinement for the rest.
- */
-export function reservedPayloadKeys(value: unknown): string[] {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return [];
-  const keys = Object.keys(value as Record<string, unknown>);
-  return keys.filter((key) => (PAYLOAD_RESERVED_KEYS as readonly string[]).includes(key));
-}
-
-/**
- * Paths of every integer in a raw payload value that falls outside the range every
- * runtime prints identically.
  *
- * `sequence`/`round` carry a schema-level bound, but a payload's numbers are free-form
- * data, so this is the one place the safe-integer rule can still be violated. An
- * out-of-range integer is not refused because it is "too big" — it is refused because
- * `canonicalJson` prints numbers in the host's shortest-roundtrip form, and above 2^53
- * ECMAScript and Python print two different byte sequences for the same value. A ledger
- * line carrying one would hash differently in each implementation: the producer would
- * store a digest the verifier could not recompute, surfacing later as a false
- * "corrupt / not stored in canonical form" alert on history that was never touched.
+ * The walk is recursive because Rule 3 ("the payload is carried in full") does not
+ * stop at the top level: a key JavaScript reinterprets is lost — and the value it
+ * named is silently dropped from the bytes the digest covers — no matter how deeply
+ * it nests. `Object.keys` skips symbol keys, so a symbol can never carry one of
+ * these names past the guard.
  */
-export function outOfRangePayloadIntegers(value: unknown, path = ""): string[] {
-  if (typeof value === "number") {
-    if (Number.isInteger(value) && (value > KERNEL_SAFE_INTEGER_MAX || value < KERNEL_SAFE_INTEGER_MIN)) {
-      return [path === "" ? "<root>" : path];
-    }
-    return [];
-  }
-  if (typeof value !== "object" || value === null) return [];
-  const out: string[] = [];
+export function reservedPayloadKeys(value: unknown, path = ""): string[] {
+  if (value === null || typeof value !== "object") return [];
   if (Array.isArray(value)) {
-    value.forEach((item, index) => out.push(...outOfRangePayloadIntegers(item, `${path}[${index}]`)));
+    const out: string[] = [];
+    value.forEach((item, index) => {
+      out.push(...reservedPayloadKeys(item, `${path}[${index}]`));
+    });
     return out;
   }
-  for (const key of Object.keys(value as Record<string, unknown>)) {
-    const child = `${path === "" ? "" : path + "."}${key}`;
-    out.push(...outOfRangePayloadIntegers((value as Record<string, unknown>)[key], child));
+  const record = value as Record<string, unknown>;
+  const out: string[] = [];
+  for (const key of Object.keys(record)) {
+    if ((PAYLOAD_RESERVED_KEYS as readonly string[]).includes(key)) {
+      out.push(path === "" ? key : `${path}.${key}`);
+    }
+    out.push(...reservedPayloadKeys(record[key], path === "" ? key : `${path}.${key}`));
   }
   return out;
 }
 
-/**
- * Paths of every non-integral number in a raw payload value.
- *
- * The Python half of this contract (`canonical_json.py`) refuses EVERY float with
- * `CANONICAL_JSON_E_VALUE`: its `int` branch is the only number path it has, and
- * `JSON.stringify` drops a trailing `.0` that Python's repr keeps (and renders
- * `1e-7`/`1e+21` where Python prints `1e-07`/`1000000000000000000000`), so the two
- * cannot agree on non-integral bytes. This side digests the payload into the ledger,
- * so a float payload would hash to bytes the Python verifier cannot recompute — it
- * raises before it can hash and refuses the entry outright. Refused here for the same
- * reason as the out-of-range integer: not "too precise", but "no form both readers
- * print alike".
- */
-export function nonIntegralPayloadFloats(value: unknown, path = ""): string[] {
+/** Is a raw number one that only some readers can reproduce the bytes of? */
+function unrepresentableNumber(value: number): boolean {
+  // `-0` canonicalises to `0` here, but Python's `json.loads` decodes the
+  // source spelling `-0.0` as a *float* and refuses it (`CANONICAL_JSON_E_VALUE`),
+  // so a digest over the stored bytes cannot be recomputed from the recorded value
+  // by every reader. Same "no form both readers print alike" class as a float.
+  if (Object.is(value, -0)) return true;
+  if (!Number.isInteger(value)) return true;
+  return value > KERNEL_SAFE_INTEGER_MAX || value < KERNEL_SAFE_INTEGER_MIN;
+}
+
+/** Paths of every raw number in a payload that only some readers can reproduce. */
+function unrepresentablePayloadNumbers(value: unknown, path = ""): string[] {
   if (typeof value === "number") {
-    if (!Number.isInteger(value)) return [path === "" ? "<root>" : path];
-    return [];
+    return unrepresentableNumber(value) ? [path === "" ? "<root>" : path] : [];
   }
   if (typeof value !== "object" || value === null) return [];
   const out: string[] = [];
   if (Array.isArray(value)) {
-    value.forEach((item, index) => out.push(...nonIntegralPayloadFloats(item, `${path}[${index}]`)));
+    value.forEach((item, index) => out.push(...unrepresentablePayloadNumbers(item, `${path}[${index}]`)));
     return out;
   }
   for (const key of Object.keys(value as Record<string, unknown>)) {
     const child = `${path === "" ? "" : path + "."}${key}`;
-    out.push(...nonIntegralPayloadFloats((value as Record<string, unknown>)[key], child));
+    out.push(...unrepresentablePayloadNumbers((value as Record<string, unknown>)[key], child));
   }
   return out;
 }
@@ -161,20 +147,27 @@ export const DecisionLogEntrySchema = z.strictObject({
   kind: z.string().regex(DECISION_KIND_PATTERN).optional(),
   round: z.number().int().min(0).optional(),
   dimension: z.string().regex(DIMENSION_ID_PATTERN).max(DIMENSION_ID_MAX_LENGTH).optional(),
+  // `z.record` copies values with `out[key] = value`, which for `__proto__`
+  // invokes the `Object.prototype` accessor: the key is stripped from the parsed
+  // object *before* any refinement runs, so a guard placed after `.record` can
+  // never see it. The rule therefore has to run on the RAW input — a
+  // `preprocess` that fires before the record copies — and at every depth, or it
+  // only looks like coverage while silently dropping the key from an audit line.
   payload: z
-    .record(z.string(), z.unknown())
+    .preprocess((raw, ctx) => {
+      if (raw === undefined || raw === null) return raw;
+      for (const at of reservedPayloadKeys(raw)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["payload", at],
+          message: `\`payload\` cannot carry the key "${at}": assigning it in JavaScript rewrites the object instead of storing a value, so the key would disappear from the canonical bytes this entry is hashed over`
+        });
+      }
+      return raw;
+    }, z.record(z.string(), z.unknown()))
     .optional()
     .superRefine((value, ctx) => {
       if (value === undefined) return;
-      for (const key of Object.keys(value)) {
-        if ((PAYLOAD_RESERVED_KEYS as readonly string[]).includes(key)) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ["payload", key],
-            message: `\`payload\` cannot carry the key "${key}": assigning it in JavaScript rewrites the object instead of storing a value, so the key would disappear from the canonical bytes this entry is hashed over`
-          });
-        }
-      }
       // The canonical form is partial, and a value it cannot name has to be
       // refused here rather than at write time: `canonicalJson` would raise, but
       // by then the ledger is what carries the news.
@@ -196,18 +189,11 @@ export const DecisionLogEntrySchema = z.strictObject({
           message: `payload must stay within ${PAYLOAD_MAX_CANONICAL_LENGTH} characters of canonical JSON`
         });
       }
-      for (const intPath of outOfRangePayloadIntegers(value)) {
+      for (const intPath of unrepresentablePayloadNumbers(value)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["payload"],
-          message: `\`payload.${intPath}\` carries an integer outside ±2^53−1, which ECMAScript and Python print as two different byte sequences — a digest over it could not be recomputed by every reader`
-        });
-      }
-      for (const floatPath of nonIntegralPayloadFloats(value)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["payload"],
-          message: `\`payload.${floatPath}\` carries a non-integral number, which the Python half of this contract refuses outright (\`CANONICAL_JSON_E_VALUE\`) — ECMAScript and Python cannot print the same bytes for it, so a digest over it could not be recomputed by every reader`
+          message: `\`payload.${intPath}\` carries a number no single byte form represents — an integer outside ±2^53−1, a non-integral float, or \`-0\` — which ECMAScript and Python print as two different byte sequences (or, for \`-0\`, Python refuses outright as a float): a digest over it could not be recomputed by every reader`
         });
       }
     })

@@ -4,6 +4,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import {
   DECISION_LOG_ENTRY_JSON_SCHEMA,
   DECISION_LOG_ENTRY_SCHEMA_ID,
+  DecisionLogEntrySchema,
   KernelSchemaError,
   parseDecisionLogEntry
 } from "../dist/index.js";
@@ -197,3 +198,52 @@ test("payload contents are structured, not stringified, and stay inside the entr
   assert.equal(canonical(parsed), canonical(extended));
 });
 
+
+// A JSON reader (Python's json.loads, a Swift decoder) hands this package a
+// `__proto__` key as an own property. `z.record` copies values with
+// `out[key] = value`, which invokes the `Object.prototype.__proto__` accessor, so
+// the key is stripped from the parsed object BEFORE any refinement runs — a guard
+// placed after `.record` can only ever see the keys assignment kept. The rule
+// therefore runs on the raw input via `preprocess`, and it walks nested objects
+// too: Rule 3 says the payload is carried in full, so a key JS reinterprets is
+// lost (and its value dropped from the bytes the digest covers) however deeply it
+// nests. The exported schema must enforce this on its own, not rely on the
+// append/read wrappers.
+test("the exported entry schema refuses a __proto__ payload key the schema itself, not just the wrappers", () => {
+  const payload = JSON.parse('{"__proto__":{"evil":1},"legit":5}');
+  const entry = { ...structuredClone(base), payload };
+  const result = DecisionLogEntrySchema.safeParse(entry);
+  assert.equal(result.success, false, "the exported schema must refuse a top-level __proto__ payload key");
+});
+
+test("the exported entry schema refuses a nested __proto__ payload key", () => {
+  const entry = JSON.parse(JSON.stringify({
+    ...structuredClone(base),
+    payload: { nested: { ok: 2 } },
+  }));
+  // Rebuild with the key as a real own property, the way a JSON reader produces it.
+  const raw = JSON.parse(JSON.stringify(entry));
+  raw.payload.nested = JSON.parse('{"__proto__":{"x":1},"ok":2}');
+  const result = DecisionLogEntrySchema.safeParse(raw);
+  assert.equal(result.success, false, "the exported schema must refuse a __proto__ payload key at any depth");
+});
+
+// `-0` canonicalises to `0` here, but Python's json.loads decodes the recorded
+// spelling `-0.0` as a FLOAT and refuses it (CANONICAL_JSON_E_VALUE), so a digest
+// over the stored bytes cannot be recomputed from the recorded value by every
+// reader. Same "no form both readers print alike" class as a float; `0` itself is
+// an integer on both sides and stays accepted.
+test("a payload -0 is refused (its digest is not reproducible by the Python reader), while 0 is accepted", () => {
+  const negativeZero = structuredClone(base);
+  negativeZero.payload = { v: -0 };
+  assert.throws(() => parseDecisionLogEntry(negativeZero), KernelSchemaError, "zod must refuse a payload -0");
+  assert.equal(
+    validate(negativeZero),
+    true,
+    "ajv cannot state the -0 rule (JSON Schema has no -0 constraint); it is validator-only"
+  );
+
+  const positiveZero = structuredClone(base);
+  positiveZero.payload = { v: 0 };
+  assertBothSidesAccept(positiveZero, "payload 0");
+});
