@@ -599,6 +599,7 @@ iterate-harness/                     # fork 自 HKUDS/OpenHarness @ v0.1.9
 - v2.0（2026-09-02）：**大版本方向：双模式（iterate 纯审查 / code 通用编程 agent + 防御式内核 + 多 agent 编排）（新增 §20）**——v1 系列已至 1.11.0 稳定期，功能趋于做尽；本条目确立 harness 2.0 升级方向。核心决策：① `task_mode`（code / iterate）与 `permission_mode`（default/plan/full_auto）**分离**——`task_mode` 决定 agent 干什么（通用编程 vs iterate 审查迭代闭环），`permission_mode` 决定权限多宽松；② **iterate 模式 = 1.x 完整保留**（9 维度审查→分诊→原子/架构修复→验证→收敛，零破坏）；③ **code 模式 = 通用编程 agent + 防御式内核**——深度融入 iterate 理念但**不脱离 iterate 基础**，防御式编程（最小化假设 / 信任边界验证 / fail-fast+原子事务 / 前置后置条件 / 不变量守护 / 假设声明与校验）成为 agent **每个动作的默认行为**而非事后审查，多 agent 编排（agent / send_message / task_stop + coordinator + swarm 全套）直接启用；④ **TUI 模式切换对齐 opencode**——空输入框 Tab 直切 code ↔ iterate，输入框左侧竖向色条随模式变色（code=primary / iterate=amber），输入框底部模式文字随切随色；⑤ 完整能力审计（§20.4）：对比 `.external/OpenHarness` 原始代码，通用编程 + 多 agent 能力 **100% 完整保留**，仅缺 4 个外围扩展（image_generation / autopilot / channels / vim），不影响 code 模式编程核心。**本版为纯设计细化，不修改 harness 源文件**。头部状态行更新至 v2.0。
 - v2.25（2026-11-22）：新增 §11.4.3 跨进程控制通道并补 §17.4 模块表——无头运行的第二个终端入口（`ih iterate control status|nudge|pause|stop|clear`）：`.iterate/run-control.json` 发布运行状态、`run-control.jsonl` append-only 命令流、`run-control.cursor` 单调游标（含 `lastId` 替换检测）；运行方唯一消费，`nudge` 复用 WebUI 注入路径，`pause`/`stop` 在轮次边界优雅收尾并保留 checkpoint，全部命令写决策日志审计；`status` 只读并区分可控运行与仅持租约的 TUI/WebUI 运行。失败开放：控制面损坏绝不阻断收敛闭环。同时把「跨终端干预」补入 §11.2.1 摸类体验。
 - v2.28（2026-11-29）：WebUI 接入 §11.4.3 的跨进程控制通道——Dashboard 新增「外部运行控制」面板（§17.3 P18）：`web/routes/control.py` 提供 `GET /control/status` 与 `POST /control/command`，直接复用 `iterate/control.py`，因此浏览器与 `ih iterate control` 看到同一份状态；督促/暂停/停止/清空排队，停止与清空需二次确认并写 `run.control` 审计；租约被 TUI/WebUI 持有时显示「不可控制」而非死按钮，残留状态明确标注。同版修复 `ih iterate control status` 在 checkpoint 计数为非数值时崩溃（安全降级为 0）。
+- v2.30（2026-12-05）：WebUI 两处用户可感知能力 + 一处摘要修复。**① 启动前检查（§18.3 / P7 相邻）**：StartDialog 在允许启动前调用新增的只读 `GET /api/v1/preflight`——`web/preflight.py` 复用真实启动路径的引擎助手（`git_scope` / `last_state` / `settings` / onboarding 漂移 / 运行租约）逐项回答运行、凭证、配置、范围、续跑、知识库与权限姿态，返回状态 + 说明 + 可复制 remedy；阻塞项禁用「启动」，提醒项只作提示，探针绝不写入项目。**② 按需生成报告（§17.3 P7）**：Reports 页新增「生成报告」面板，`POST /api/v1/reports/generate` 用与 CLI 相同的渲染器针对当前决策日志生成 `report.html` / `replay.html` / `report.csv`（HTML 原子写、CSV 临时文件替换），覆盖同名产物需 `confirm=true` 并写 `reports.generate` 审计，空日志返回 400 而非产出空文件。**③ 修复**：`iterate/last_state.py` 的 checkpoint 摘要此前用原始 severity 值做桶键，`HIGH` / `Critical` 等大写值被静默丢弃；新增 `_severity_label` 统一 strip+lower，checkpoint 与 report 两条路径的计数与 preview 现在一致。
 ## 13. 发布手册（Release Manual）
 
 > 本节为 `RELEASE.md` 的镜像章节（v1.31 并入），是 iterate 生态三个对外发布项目的统一发布 checklist。发布操作以本节为准，独立 `RELEASE.md` 保留便于快速勾选。
@@ -1061,7 +1062,7 @@ harness/iterate-plugin/
 | P4 | Workspaces | 工作区列表、隔离状态（worktree）、切换/选择 | worktree_runtime / 配置 |
 | P5 | Budget & Rate | 累计 token / 美元预算、限流窗口、熔断状态 | loop_policy / cost meter |
 | P6 | Config | iterate.config.yaml 只读预览 + 受控编辑（校验后写回、备份回滚）；provider / BYOK 管理（key 脱敏） | config/settings.py / auth/manager.py |
-| P7 | Reports | 报告列表、HTML 报告内嵌预览、回放页入口 | report 目录 / html_report |
+| P7 | Reports | 报告列表、HTML 报告内嵌预览、回放页入口；按需从当前决策日志生成 `report.html` / `replay.html` / `report.csv`（覆盖同名产物需二次确认 + 审计） | report 目录 / html_report / ci_report |
 | P8 | Trend 趋势 | 逐轮 new / fixed / regressed / unchanged 历史、最新一轮变化明细、未解决与顽固（3+ 轮）问题、按维度汇总；随 SSE 决策条目实时刷新 | decision log（report 条目）+ trend-library |
 | P9 | Gate 判定闸 | 最近一次配方闸回答、拒绝码与可执行补救、每一轮发布过的答案；缺失时明确写「尚未记录」而非通过 | decision log（`recipe-gate` 条目）+ 内核 gate |
 | P10 | Schedules 定时任务 | 本机 cron 注册表、调度器存活、下次运行与最近执行（退出码/耗时/输出尾部）；登记/更新/暂停/删除计划 | cron registry / history |
@@ -1087,7 +1088,9 @@ harness/iterate-plugin/
 | `web/routes/runs.py` | decision log 列表 / 单 run 时间线 / findings / diff |
 | `web/routes/checkpoints.py` | 断点查询 + 恢复操作 |
 | `web/routes/config.py` | 配置读 / 校验写回 / provider 管理（脱敏） |
-| `web/routes/reports.py` | 报告列表 / 内嵌预览 |
+| `web/routes/reports.py` | 报告列表 / 内嵌预览 / 按需生成（`POST /reports/generate` 复用 CLI 渲染器，覆盖需确认 + 审计） |
+| `web/preflight.py` | 启动前只读就绪检查引擎：复用 `git_scope` / `last_state` / `settings` 回答「现在能不能启动」，逐项返回状态 + 说明 + 补救（§18.3） |
+| `web/routes/preflight.py` | `GET /preflight` 只读路由：解析项目根、探测外部运行租约与进程内运行态，在 worker 线程构建就绪报告 |
 | `web/events.py` | SSE 实时推送（尾部读取 decision log 增量 + cost meter 增量） |
 | `web/security.py` | 本机回环校验 / 路径白名单 / 操作审计日志（写入侧） |
 | `web/routes/audit.py` | 审计台账读取：分页 / 筛选 / 导出（与 `ih audit` 共用 `audit` 模块） |
@@ -1137,6 +1140,8 @@ harness/iterate-plugin/
 | GET | `/api/v1/defense/journal/export` | 防御判定台账导出（Markdown / CSV / JSON，沿用筛选、不分页） | 下载（`X-Defense-Total`） |
 | GET | `/api/v1/control/status` | 跨进程控制通道只读状态（活跃/可控制/仅持租约/残留、排队命令、checkpoint、最近决策）；永不修改 state/lease/journal | `ControlStatusView` |
 | POST | `/api/v1/control/command` | 向另一个终端的无头运行追加 nudge/pause/stop 或清空排队；`stop`/`clear` 需 `confirm=true`（422），无活跃运行时拒绝（409），全部写 `run.control` 审计 | `ControlCommandResult` |
+| GET | `/api/v1/preflight` | 启动前只读就绪检查：模式 / 变更范围 / ref / 权限姿态对应的运行、凭证、配置、范围、续跑、知识库与权限检查，逐项状态 + remedy；`ok=false` 表示存在阻塞项；永不启动或写入 | `PreflightResponse` |
+| POST | `/api/v1/reports/generate` | 从当前决策日志生成 `report.html` / `replay.html` / `report.csv`（复用 CLI 渲染器，覆盖同名产物需 `confirm=true` 否则 422；空日志返回 400；写 `reports.generate` 审计） | `ReportGenerateResponse` |
 
 **错误码约定**：`400` 参数非法 / `401` 未授权（非本机）/ `404` 资源不存在 / `409` 冲突（如恢复中再操作、把已有计划迁到另一目录未带 `replace`）/ `422` 校验失败 / `500` 内部错误（含日志 trace）。
 
@@ -1303,6 +1308,7 @@ idle → starting → running → paused (user_input_needed) → running
 | GET | `/api/v1/chat/history` | 获取对话历史（仅人机交互） | → `ChatMessage[]` |
 | POST | `/api/v1/chat/message` | 发送用户消息（回答提问/注入督促） | `{content: string}` → `{ok: true}` |
 | POST | `/api/v1/chat/control` | 控制命令（pause/resume/stop） | `{action: "pause"/"resume"/"stop"}` → `{ok: true, newState: RunState}` |
+| GET | `/api/v1/preflight` | 启动前只读就绪检查（与 `POST /chat/start` 同一套冲突/ref/续跑规则） | `?mode=&changed=&ref=&permission_mode=` → `PreflightResponse`（逐项状态 + remedy，`ok=false` 即存在阻塞） |
 
 **引擎集成路径**（复用既有 runtime，不重写）：
 1. Web 启动 → `build_runtime()` 组装 `RuntimeBundle` → 替换 `ask_user_prompt/ask_user_select/permission_prompt` 为 Web 版回调 → 回调通过 `awaitable` 挂起等待 WebUI 用户输入 → 用户提交 → 唤醒继续。
