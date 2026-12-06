@@ -112,6 +112,25 @@ test("every documented refusal has a named code", () => {
 });
 
 /**
+ * A legacy JSONL line can carry a payload value with no JSON representation at all —
+ * `JSON.parse('{"s":"\\ud83d"}')` decodes to a string holding an unpaired surrogate, and the
+ * record carries no schema that would refuse it upstream. Transcription must refuse it with a
+ * code and a remedy like every other producer mistake, NOT let the canonicaliser's foreign
+ * error escape: a caller migrating a log dispatches on `KernelDecisionTranscribeError` to
+ * decide what to do with a line, and this one case would otherwise be the single refusal it
+ * cannot catch by class.
+ */
+test("refuses a payload with no JSON representation as a payload refusal, not a foreign error", () => {
+  const record = JSON.parse(
+    '{"timestamp":"2026-01-01T00:00:00.000Z","round":1,"type":"decision","data":{"s":"\\ud83d"}}'
+  );
+  const err = captureError(() => decisionLogDraftFromRecord(record, "dl_0123456789ABCDEFGHJKMNPQRT"));
+  assert.ok(err instanceof KernelDecisionTranscribeError, `expected a KernelDecisionTranscribeError, got ${err}`);
+  assert.equal(err.code, DECISION_TRANSCRIBE_CODES.payload, "a canonicaliser failure on `data` is a payload refusal");
+  assert.ok(typeof err.remedy === "string" && err.remedy.length > 0, "a refusal without a remedy is not actionable");
+});
+
+/**
  * The pattern in rule 4 bounds the SPELLING; the calendar is the other half, and
  * `Date.parse` silently rolls an impossible date over instead of refusing it
  * (2026-02-31 becomes 2026-03-03) while the Python half constructs the date and

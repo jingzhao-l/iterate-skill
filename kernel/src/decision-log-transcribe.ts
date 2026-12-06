@@ -256,7 +256,25 @@ export function decisionLogDraftFromRecord(record: unknown, entryId: string): De
     refuse(DECISION_TRANSCRIBE_CODES.record, "`data` must be an object when present", "pass the decoded payload object, or omit the key");
   }
   const payload = (data ?? {}) as Record<string, unknown>;
-  const payloadCanonical = canonicalJson(payload);
+  // `canonicalJson` refuses a payload value that has no JSON representation (an unpaired
+  // surrogate, a lone NaN) — and a legacy JSONL line CAN hand one over, because
+  // `JSON.parse('{"s":"\\ud83d"}')` decodes to exactly such a string while carrying no
+  // schema to refuse it upstream. Route that through this module's own refusal: every
+  // other producer mistake here comes back as a `KernelDecisionTranscribeError` with a
+  // code and a remedy, and a caller migrating a log (the whole point of this function)
+  // dispatches on that error class to decide what to do with the line. Letting a foreign
+  // error escape here would make the one unrepresentable-payload case the single refusal
+  // a caller cannot catch by class.
+  let payloadCanonical: string;
+  try {
+    payloadCanonical = canonicalJson(payload);
+  } catch (error) {
+    refuse(
+      DECISION_TRANSCRIBE_CODES.payload,
+      `\`data\` has no canonical JSON form, so it cannot be hashed into a ledger line: ${(error as Error).message}`,
+      "record the text the producer actually has — a value with no JSON representation (an unpaired surrogate, a NaN) is not a character or a number, and no reader can reproduce the bytes that would be hashed over it"
+    );
+  }
   if (payloadCanonical.length > PAYLOAD_MAX_CANONICAL_LENGTH) {
     refuse(
       DECISION_TRANSCRIBE_CODES.payload,
