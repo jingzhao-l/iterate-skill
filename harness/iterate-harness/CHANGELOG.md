@@ -11,6 +11,7 @@ All notable changes to iterate-harness should be recorded in this file.
 - **修复：只读命令会创建存储目录。** `iterate/personalization.load()` 经 `storage_dir()` 读文件时会 `mkdir`，因此一次 `ih capabilities`、WebUI 工作台或任何读取都会在从未写过个性化数据的机器上留下目录。新增 `resolve_storage_dir()`（只解析不创建），`load()` 改用它，只有真正的写入（`save()` / 存储目录入口）才创建父目录；工作台读取同样绝不建目录，并补回归测试证明只读操作后存储目录不存在。
 - **修复：并发写会互相覆盖、崩溃会留下半个文件。** `save_facts` / `save_local_rules` 此前直接 `write_text`，两个会话同时收尾会各自读到旧文件再互相覆盖；写入中断会留下不可解析的 `facts.json`。现在写入走 `atomic_write_text`（临时文件 + `os.replace`），`session_hook` 的读取-合并-写入与 `remove_fact` / `clear_facts` 全程持有共享文件锁，并发收尾不再丢事实。
 - **文档同步。** 中英 README 增加 `ih personalization` 示例、工作台能力说明与 **本地规则**页（`g o`）段落；`DESIGN-iterate-harness.md` §17.3 增 P20、§17.4 增 `personalization/inventory.py` / `personalization/rules.py` / `web/routes/personalization.py` 与四条路由契约、文档历史增 v2.32；版本号在 `__init__.py`、`npm/package.json`、`frontend/web/package.json` 与 lock 中同步为 2.32.0。
+- **同步：** 内核 fixtures 清单追平 iterate-kernel 0.1.22；发布工作区与主仓库的 CI 工作流漂移一并纠正（以主仓库当前版本为准）。
 
 **核验（本机，2026-12-07）：**
 
