@@ -601,6 +601,7 @@ iterate-harness/                     # fork 自 HKUDS/OpenHarness @ v0.1.9
 - v2.28（2026-11-29）：WebUI 接入 §11.4.3 的跨进程控制通道——Dashboard 新增「外部运行控制」面板（§17.3 P18）：`web/routes/control.py` 提供 `GET /control/status` 与 `POST /control/command`，直接复用 `iterate/control.py`，因此浏览器与 `ih iterate control` 看到同一份状态；督促/暂停/停止/清空排队，停止与清空需二次确认并写 `run.control` 审计；租约被 TUI/WebUI 持有时显示「不可控制」而非死按钮，残留状态明确标注。同版修复 `ih iterate control status` 在 checkpoint 计数为非数值时崩溃（安全降级为 0）。
 - v2.30（2026-12-05）：WebUI 两处用户可感知能力 + 一处摘要修复。**① 启动前检查（§18.3 / P7 相邻）**：StartDialog 在允许启动前调用新增的只读 `GET /api/v1/preflight`——`web/preflight.py` 复用真实启动路径的引擎助手（`git_scope` / `last_state` / `settings` / onboarding 漂移 / 运行租约）逐项回答运行、凭证、配置、范围、续跑、知识库与权限姿态，返回状态 + 说明 + 可复制 remedy；阻塞项禁用「启动」，提醒项只作提示，探针绝不写入项目。**② 按需生成报告（§17.3 P7）**：Reports 页新增「生成报告」面板，`POST /api/v1/reports/generate` 用与 CLI 相同的渲染器针对当前决策日志生成 `report.html` / `replay.html` / `report.csv`（HTML 原子写、CSV 临时文件替换），覆盖同名产物需 `confirm=true` 并写 `reports.generate` 审计，空日志返回 400 而非产出空文件。**③ 修复**：`iterate/last_state.py` 的 checkpoint 摘要此前用原始 severity 值做桶键，`HIGH` / `Critical` 等大写值被静默丢弃；新增 `_severity_label` 统一 strip+lower，checkpoint 与 report 两条路径的计数与 preview 现在一致。
 - v2.31（2026-12-06）：新增 **Skills 技能工作台（§17.3 P19）**：`skills/inventory.py` 用与运行时相同的层序重建注册表，输出生效/被完全覆盖/部分覆盖、查找键冲突、frontmatter 与编码问题、不可达技能，以及单技能全文；`ih skills [list|show|validate]` 与 `GET /api/v1/skills`、`GET /api/v1/skills/detail`、WebUI **技能**页（`g y`）共用同一模型，`ih skills validate --strict` 可作 CI 门禁，`ih doctor` 新增 `skills` 检查。同版修复：① `skills/_frontmatter.py` 共享解析容忍 UTF-8 BOM/CRLF（此前所有 frontmatter 字段被清空、描述退化为 `name: foo`），用户与插件技能共用；② 只读加载不再创建 `.iterate-harness/plugins` 或缺失的技能目录（`ih capabilities`/`ih doctor`/WebUI 不再写项目）；③ `SkillRegistry.list_skills()` 过滤已无任何键可达的定义（此前把被完全覆盖的内置 `review` 仍列为可用）；④ 插件中单个不可读 SKILL.md 不再中止整份插件的技能/命令/agent/MCP 加载。
+- v2.32（2026-12-07）：新增 **Personalization 本地规则工作台（§17.3 P20）**：`personalization/inventory.py` 把引擎自动学习、注入每次系统提示词的环境事实整理成只读模型（事实、类型计数、注入文本/字符数、`facts_json`/`rules_md`/`rules_stale` 问题），`ih personalization [list|show|remove|clear|export]` 与 `GET /api/v1/personalization`、`GET /api/v1/personalization/export`、`DELETE /api/v1/personalization/fact|facts`、WebUI **本地规则**页（`g o`）共用同一模型；删除/清空需确认、重建 `rules.md` 并写审计，只读面绝不创建存储目录。同版修复：① 损坏的 `facts.json` 不再在会话收尾抛错（降级为可解释问题 + 恢复路径）；② 读取路径（`iterate/personalization.load` 与工作台）不再创建目录；③ 写入改为原子替换 + 共享文件锁，两个会话同时收尾不再互相覆盖事实。
 ## 13. 发布手册（Release Manual）
 
 > 本节为 `RELEASE.md` 的镜像章节（v1.31 并入），是 iterate 生态三个对外发布项目的统一发布 checklist。发布操作以本节为准，独立 `RELEASE.md` 保留便于快速勾选。
@@ -1076,6 +1077,7 @@ harness/iterate-plugin/
 | P17 | Defense 防御守卫 | 引擎实际生效的 code 模式守卫（来源：`invariants` / `validation.commands` 回退 / 显式 `invariants: {}` 停用 / 未配置；检查数、ensure、逐模块命令）+ 配置问题（含 shell 元字符而被拒绝的命令、空 ensure/空模块，带可复制 remedy）+ 假设声明/成立/证伪汇总 + 回滚台账（kind/outcome/tool 筛选、最新在前分页、Markdown/CSV/JSON 导出）+ 复制 `ih defense check` 命令；与内核共用同一解析器与同一台账；页面只读、永不执行检查命令/调用模型/写配置；同一清单进入 `ih doctor`（`defense_guard`） | `defensive/journal.py` + `defensive/inventory.py`（`ih defense` 同源） |
 | P18 | 外部运行控制（Dashboard 面板） | 另一个终端启动的无头运行：pid、已运行时长、当前轮次、排队命令、最近 checkpoint 与最近决策；督促 / 暂停 / 停止 / 清空排队；停止与清空需二次确认，全部写 `run.control` 审计；租约被 TUI/WebUI 持有时明确显示「不可控制」，残留状态不冒充活跃运行 | `iterate/control.py`（`ih iterate control` 同源，同一磁盘通道） |
 | P19 | Skills 技能工作台 | 按加载器完全相同的层序（内置 → 用户 → 扩展目录 → 插件）回放技能解析：**生效**定义（命令、来源、描述、调用方式、字符数）、被完全**覆盖**的定义、每个查找键的**冲突**（胜者/败者与路径）、frontmatter/编码**问题**与不可达技能（带可复制 remedy）；单技能查看解析后元数据与有上限的 SKILL.md 全文；只读、不执行技能、不调用模型、不创建目录；同一清单进入 `ih doctor`（`skills`） | `skills/inventory.py` + `skills/registry.py`（`ih skills` 同源） |
+| P20 | Personalization 本地规则 | 引擎从历史会话自动学习、并注入每次系统提示词的**环境事实**（SSH 主机 / IP / 数据路径 / conda/Python 环境 / API 端点……）：类型/标签/值/置信度、类型计数、注入字符数、搜索与类型筛选；以最坏状态领起（`facts.json` 损坏、`rules.md` 非普通文件、`rules.md` 与事实不一致导致注入旧内容），每条带可复制 remedy；展示并复制实际注入文本；导出 JSON / Markdown；逐条删除或整体清空（二次确认 + 审计，删除后按剩余事实重建 `rules.md`）；只读面绝不创建存储目录，损坏存储可解释而非崩溃 | `personalization/inventory.py` + `personalization/rules.py`（`ih personalization` 同源） |
 
 **操作边界（安全默认）**：P2/P3/P6 涉及写操作（启动/停止/恢复 checkpoint/保存配置）一律「只读默认 + 显式确认 + 写入前备份 + 失败回滚」，与 CLI 既有语义一致。
 
@@ -1098,6 +1100,7 @@ harness/iterate-plugin/
 | `web/routes/audit.py` | 审计台账读取：分页 / 筛选 / 导出（与 `ih audit` 共用 `audit` 模块） |
 | `web/routes/memory.py` | 项目记忆库读取 / 注入预览 / 新增 / 删除（与 `ih memory` 共用 `memory` 模块，写路径审计 + 确认） |
 | `web/routes/skills.py` | 技能工作台只读路由：`GET /skills`（生效/被覆盖/冲突/问题）+ `GET /skills/detail`（单技能元数据与全文；未知名称 404 并给近似建议，与 `ih skills` 共用 `skills/inventory.py`） |
+| `web/routes/personalization.py` | 本地环境规则工作台路由：`GET /personalization`（只读清单）+ `GET /personalization/export`（JSON/Markdown 下载）+ `DELETE /personalization/fact` / `DELETE /personalization/facts`（逐条删除/清空，需 `confirm=true`，写审计；与 `ih personalization` 共用 `personalization/inventory.py` 与 `personalization/rules.py`） |
 | `web/routes/hooks.py` | 生命周期钩子清单 + 执行台账读取：分页 / 筛选（与 `ih hooks` 共用 `hooks` 模块） |
 | `web/routes/permissions.py` | 权限策略读取 + 决策预演（与 `ih permissions` 共用 `permissions` 模块；只读、无网络） |
 | `memory/inject.py` | 运行时提示词与注入预览共用的记忆段落构造器（单一实现，二者不可漂移） |
@@ -1105,6 +1108,8 @@ harness/iterate-plugin/
 | `hooks/journal.py` | 钩子执行台账：写入侧（`HookExecutor` 每跑一笔）+ 读取侧（`ih hooks log` / `GET /api/v1/hooks/log`），大小上限惰性轮转 |
 | `skills/inventory.py` | 技能解析只读模型：按加载器层序重建 `SkillRegistry`，输出生效/被覆盖/冲突/问题/警告、单技能全文与名称建议（`ih skills` / `GET /api/v1/skills` / `ih doctor` 的 `skills`） |
 | `skills/_frontmatter.py` | SKILL.md frontmatter 共享解析：容忍 UTF-8 BOM 与 CRLF，供用户技能与插件技能共用，坏 YAML 降级为正文启发式 |
+| `personalization/inventory.py` | 本地环境规则只读模型：读取 facts/rules，输出事实、类型计数、注入文本/字符数、`facts_json` / `rules_md` / `rules_stale` 问题与文本/Markdown 渲染（`ih personalization` 的 list/show/export 与 `GET /api/v1/personalization` 同源） |
+| `personalization/rules.py` | 环境事实存储的唯一读写入口：读取绝不建目录、写入走原子替换、读改写共用文件锁、损坏 JSON 降级为问题而非抛错；提供 `remove_fact` / `clear_facts` 并在删除后按剩余事实重建 `rules.md` |
 | `hooks/inventory.py` | 已注册钩子只读清单 + 未知事件名与静态配置问题报告（命令不存在/URL 畸形/空提示；`ih hooks list` / `GET /api/v1/hooks` / capabilities 的 `hooks` 段） |
 | `hooks/testing.py` | 钩子试运行（`ih hooks test`）：与引擎同一注册表、同一执行器、同一台账；command/http 真跑，prompt/agent 无模型时明确 skipped，`--dry-run` 绝不执行；`--require-match` 供 CI 断言 |
 | `permissions/inventory.py` | 权限策略只读投影 + 决策模拟：`build_permission_policy`（合并边界 + 配置问题）/ `simulate_permission_decision`（复用引擎归一化与检查器，`ih permissions` / `GET /api/v1/permissions`）；`checker.build_permission_checker` 增 `cwd` 参数让策略可针对任意项目根构建 |
@@ -1137,6 +1142,10 @@ harness/iterate-plugin/
 | DELETE | `/api/v1/memory` | 删除记忆并解除索引链接（审计 + 确认；`prune_index` 修失效链接） | `OperationResult` |
 | GET | `/api/v1/skills` | 技能解析清单：生效/被覆盖定义、查找键冲突、frontmatter/编码问题与警告；`query`/`source` 只收窄表格，计数始终全项目；只读、不创建目录 | `SkillsView` |
 | GET | `/api/v1/skills/detail` | 单个技能解析后的元数据与有上限的 SKILL.md 全文；未知名称 404 并附近似建议 | `SkillDetailView` |
+| GET | `/api/v1/personalization` | 本地环境规则清单：事实/类型计数/注入文本与字符数/问题；只读、不创建存储目录 | `PersonalizationView` |
+| GET | `/api/v1/personalization/export` | 导出 JSON / Markdown（`format` 取 `json` 或 `markdown`（别名 `md`），非法格式 422） | 下载 |
+| DELETE | `/api/v1/personalization/fact` | 删除一条事实并按剩余事实重建 `rules.md`（需 `confirm=true` 否则 422；未知 key 404；写审计） | `OperationResult` |
+| DELETE | `/api/v1/personalization/facts` | 清空全部事实与 `rules.md`（需 `confirm=true` 否则 422；写审计） | `OperationResult` |
 | GET | `/api/v1/hooks` | 已注册生命周期钩子清单 + 执行台账摘要（未知事件名带 remedy）；只读、无网络 | `HooksView` |
 | GET | `/api/v1/hooks/log` | 钩子执行台账：`event`/`hook_type`/`success` 筛选，最新在前分页；非法 `success` 返回 422 | `HookLogView` |
 | GET | `/api/v1/hooks/log/export` | 钩子执行台账导出（Markdown / CSV / JSON，沿用筛选、不分页） | 下载（`X-Hooks-Total`） |
