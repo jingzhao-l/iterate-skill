@@ -16,10 +16,12 @@
  *
  *   1. the declared spec is one exact version — a range here is the defect returning;
  *   2. the zod this build actually resolves is that version (the lock cannot silently move the
- *      emitter to a different major while the declaration still promises 3.x);
- *   3. the emitted declarations still carry the shape zod 3 produces. If a future release
- *      deliberately moves to zod 4, this test is the one that has to change — with the consumers
- *      of the types told in the same release note, instead of discovering it as `any`.
+ *      emitter to a different major while the declaration still promises something else);
+ *   3. the emitted declarations still carry the shape the declared major produces. The canary
+ *      reads against the declared major rather than a frozen string, so moving majors is a
+ *      deliberate act — one that changes what the canary matches, and therefore has to change
+ *      this test in the same commit, with the consumers of the types told in the release note
+ *      instead of discovering it as `any`.
  */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
