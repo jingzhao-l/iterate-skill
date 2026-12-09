@@ -228,10 +228,33 @@ export function normalizeRunRecord(data: unknown): IterateRunRecord | null {
 let cachedApi: Promise<SessionRecordApi | null> | undefined
 /** Test override; when set (including `null`) the dynamic import is bypassed. */
 let testApiOverride: SessionRecordApi | null | undefined
-/** Module loader; replaceable for tests to exercise import failure/late availability. */
-let moduleImporter: () => Promise<unknown> = () => import('@deepseek-ai/dsh-session')
 
-/** Resolve the `@deepseek-ai/dsh-session` record API, or `null` when absent. */
+/**
+ * Packages that may expose the session-record API, newest layout first.
+ * dsh 0.2.3-alpha.3 moved `appendPluginRecord`/`pluginRecordOf` out of
+ * `@deepseek-ai/dsh-session` into `@deepseek-ai/dsh-session-store`; older
+ * hosts still publish them on the session package. Trying both keeps one
+ * plugin build working across the whole declared release range.
+ */
+const RECORD_API_MODULES = ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session'] as const
+
+/** Import the first record-API package that resolves; rethrow the last error. */
+async function importRecordApiModule(): Promise<unknown> {
+  let lastError: unknown
+  for (const specifier of RECORD_API_MODULES) {
+    try {
+      return await import(specifier)
+    } catch (error) {
+      lastError = error
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('no session record module resolved')
+}
+
+/** Module loader; replaceable for tests to exercise import failure/late availability. */
+let moduleImporter: () => Promise<unknown> = importRecordApiModule
+
+/** Resolve the session-record API from the first module that exports it, or `null`. */
 export function loadSessionRecordApi(): Promise<SessionRecordApi | null> {
   if (testApiOverride !== undefined) return Promise.resolve(testApiOverride)
   if (cachedApi === undefined) {
