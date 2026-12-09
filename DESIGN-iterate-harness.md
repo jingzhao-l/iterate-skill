@@ -1,7 +1,7 @@
 # iterate-harness 设计文档 v2.0
 
 > 目标：把 iterate 从 Skill 形态升级为「专门用于 iterate 的极简 agent harness」，深度适配原 skill 的体系与功能。
-> 状态：v1 稳定期已实现（当前发布 1.11.0）；**v2.0 设计启动：双模式（iterate 纯审查 / code 通用编程 agent + 防御式内核 + 多 agent 编排）**；设计文档迭代至 v2.0。
+> 状态：v1 稳定期已实现（当前发布 2.33.0）；**v2.0 设计启动：双模式（iterate 纯审查 / code 通用编程 agent + 防御式内核 + 多 agent 编排）**；设计文档迭代至 v2.33。
 > 版本记录：见文末。
 >
 > **v2.0 设计主线（新增，保留 v1 全部内容不变）**：见 §20。核心变化——① `task_mode`（code / iterate）与 `permission_mode`（default/plan/full_auto）分离；② code 模式 = 通用编程 agent + 防御式内核 + 多 agent 编排；③ iterate 模式 = 1.x 完整保留；④ TUI Tab 直切模式 + 竖向色条 + 底部模式文字。
@@ -602,6 +602,7 @@ iterate-harness/                     # fork 自 HKUDS/OpenHarness @ v0.1.9
 - v2.30（2026-12-05）：WebUI 两处用户可感知能力 + 一处摘要修复。**① 启动前检查（§18.3 / P7 相邻）**：StartDialog 在允许启动前调用新增的只读 `GET /api/v1/preflight`——`web/preflight.py` 复用真实启动路径的引擎助手（`git_scope` / `last_state` / `settings` / onboarding 漂移 / 运行租约）逐项回答运行、凭证、配置、范围、续跑、知识库与权限姿态，返回状态 + 说明 + 可复制 remedy；阻塞项禁用「启动」，提醒项只作提示，探针绝不写入项目。**② 按需生成报告（§17.3 P7）**：Reports 页新增「生成报告」面板，`POST /api/v1/reports/generate` 用与 CLI 相同的渲染器针对当前决策日志生成 `report.html` / `replay.html` / `report.csv`（HTML 原子写、CSV 临时文件替换），覆盖同名产物需 `confirm=true` 并写 `reports.generate` 审计，空日志返回 400 而非产出空文件。**③ 修复**：`iterate/last_state.py` 的 checkpoint 摘要此前用原始 severity 值做桶键，`HIGH` / `Critical` 等大写值被静默丢弃；新增 `_severity_label` 统一 strip+lower，checkpoint 与 report 两条路径的计数与 preview 现在一致。
 - v2.31（2026-12-06）：新增 **Skills 技能工作台（§17.3 P19）**：`skills/inventory.py` 用与运行时相同的层序重建注册表，输出生效/被完全覆盖/部分覆盖、查找键冲突、frontmatter 与编码问题、不可达技能，以及单技能全文；`ih skills [list|show|validate]` 与 `GET /api/v1/skills`、`GET /api/v1/skills/detail`、WebUI **技能**页（`g y`）共用同一模型，`ih skills validate --strict` 可作 CI 门禁，`ih doctor` 新增 `skills` 检查。同版修复：① `skills/_frontmatter.py` 共享解析容忍 UTF-8 BOM/CRLF（此前所有 frontmatter 字段被清空、描述退化为 `name: foo`），用户与插件技能共用；② 只读加载不再创建 `.iterate-harness/plugins` 或缺失的技能目录（`ih capabilities`/`ih doctor`/WebUI 不再写项目）；③ `SkillRegistry.list_skills()` 过滤已无任何键可达的定义（此前把被完全覆盖的内置 `review` 仍列为可用）；④ 插件中单个不可读 SKILL.md 不再中止整份插件的技能/命令/agent/MCP 加载。
 - v2.32（2026-12-07）：新增 **Personalization 本地规则工作台（§17.3 P20）**：`personalization/inventory.py` 把引擎自动学习、注入每次系统提示词的环境事实整理成只读模型（事实、类型计数、注入文本/字符数、`facts_json`/`rules_md`/`rules_stale` 问题），`ih personalization [list|show|remove|clear|export]` 与 `GET /api/v1/personalization`、`GET /api/v1/personalization/export`、`DELETE /api/v1/personalization/fact|facts`、WebUI **本地规则**页（`g o`）共用同一模型；删除/清空需确认、重建 `rules.md` 并写审计，只读面绝不创建存储目录。同版修复：① 损坏的 `facts.json` 不再在会话收尾抛错（降级为可解释问题 + 恢复路径）；② 读取路径（`iterate/personalization.load` 与工作台）不再创建目录；③ 写入改为原子替换 + 共享文件锁，两个会话同时收尾不再互相覆盖事实。
+- v2.33（2026-12-08）：新增 **MCP 服务工作台（§17.3 P21）**：MCP 服务器是 harness 最大的外部扩展面，但此前只有两条表面——`ih capabilities` / **能力清单**页的静态检查（命令是否存在、URL 是否可解析，永不启动进程），以及一次真实运行里迟到很久的失败工具调用。新增 `mcp/config.py`（settings + 插件配置的**唯一合并实现**，保留 `settings` / `plugin:<name>` 来源）与 `mcp/inventory.py`（只读模型 + 显式有界探测）：逐个启动服务器一次、列出工具（必填/可选参数）与资源、立即关闭；`--offline` / `probe=false` 只做静态校验；静态无效的服务器标为 `invalid config` 且不启动；失败给可复制 remedy 而非堆栈；默认 15s、上限 300s，运行中的事件循环也能安全执行（独立线程跑协程）；URL 与错误详情脱敏（userinfo 密码 / 敏感查询参数 / header·env 密钥）。`ih mcp status|list|tools|call|read` 与 WebUI **MCP 服务**页（`g q`）、`GET /api/v1/mcp`（`probe`/`only`/`timeout_ms`，未知服务器 404）共用同一模型；`call`/`read` 不消耗模型轮次即可单测一个工具或资源；`status`/`tools` 以退出码 0/1/2 区分全部连接、失败/无效/无工具、未知服务器。**同版修复两处真实的个性化存储缺陷**：① `rules.md` / `facts.json` / 存储目录被目录或设备等非普通文件占用时，`remove_fact` / `clear_facts` 此前会抛原始 `IsADirectoryError`（甚至先删掉一侧再在另一侧失败）；新增 `RulesStoreError` 与写前统一路径校验，CLI 退出 1 并给出移走再试的 remedy，Web 路由返回 409，会话收尾只告警跳过，绝不删除非普通文件。② 缺 `key`/`value` 的畸形事实行此前被误标为 `facts_json` 损坏并建议「清空全部」；现拆分为 `facts_rows`（只删这些行即可保留其余事实）、`facts_file`（路径被占用）与 `rules_dir`（目录被占用），且 `rules.md` 非普通文件时不再虚假报告 `rules_stale`。**验证（本机，2026-12-08）**：`pytest tests/ -q` → **3706 passed, 6 skipped**（基线 3670 + 36）；`ruff check src tests scripts` → All checks passed；`mypy src` → Success（301 source files，基线 299 + 2 个新模块）；前端 `vitest run` → **25 files / 266 tests passed**（基线 24 / 249，新增 MCP 辅助函数 17 条），`tsc --noEmit` 通过，`vite build` 成功（100 modules，487.14 kB JS / 32.01 kB CSS）；npm 包装器 `node --test test/bootstrap.test.js` → **68 passed**。真实 stdio fixture 端到端：`ih mcp status|tools|call|read` 全部退出 0，页面路由 static/probe/unknown 三态符合契约。**文档同步**：中英 README 增加 `ih mcp` 示例、能力说明与 **MCP 服务**页段落；§17.3 增 P21、§17.4 增三个模块与一条路由契约；版本号在 `__init__.py`、`npm/package.json`、`frontend/web/package.json` 与 lock 中同步为 2.33.0。
 ## 13. 发布手册（Release Manual）
 
 > 本节为 `RELEASE.md` 的镜像章节（v1.31 并入），是 iterate 生态三个对外发布项目的统一发布 checklist。发布操作以本节为准，独立 `RELEASE.md` 保留便于快速勾选。
@@ -1078,6 +1079,7 @@ harness/iterate-plugin/
 | P18 | 外部运行控制（Dashboard 面板） | 另一个终端启动的无头运行：pid、已运行时长、当前轮次、排队命令、最近 checkpoint 与最近决策；督促 / 暂停 / 停止 / 清空排队；停止与清空需二次确认，全部写 `run.control` 审计；租约被 TUI/WebUI 持有时明确显示「不可控制」，残留状态不冒充活跃运行 | `iterate/control.py`（`ih iterate control` 同源，同一磁盘通道） |
 | P19 | Skills 技能工作台 | 按加载器完全相同的层序（内置 → 用户 → 扩展目录 → 插件）回放技能解析：**生效**定义（命令、来源、描述、调用方式、字符数）、被完全**覆盖**的定义、每个查找键的**冲突**（胜者/败者与路径）、frontmatter/编码**问题**与不可达技能（带可复制 remedy）；单技能查看解析后元数据与有上限的 SKILL.md 全文；只读、不执行技能、不调用模型、不创建目录；同一清单进入 `ih doctor`（`skills`） | `skills/inventory.py` + `skills/registry.py`（`ih skills` 同源） |
 | P20 | Personalization 本地规则 | 引擎从历史会话自动学习、并注入每次系统提示词的**环境事实**（SSH 主机 / IP / 数据路径 / conda/Python 环境 / API 端点……）：类型/标签/值/置信度、类型计数、注入字符数、搜索与类型筛选；以最坏状态领起（`facts.json` 损坏、`rules.md` 非普通文件、`rules.md` 与事实不一致导致注入旧内容），每条带可复制 remedy；展示并复制实际注入文本；导出 JSON / Markdown；逐条删除或整体清空（二次确认 + 审计，删除后按剩余事实重建 `rules.md`）；只读面绝不创建存储目录，损坏存储可解释而非崩溃 | `personalization/inventory.py` + `personalization/rules.py`（`ih personalization` 同源） |
+| P21 | MCP 服务 | 对已配置 MCP 服务器的**显式有界探测**：启动一次 → 列出工具（必填/可选参数）与资源 → 立即关闭；静态检查（可执行文件 / URL / cwd）与实时状态分开，`--offline` / `probe=false` 绝不启动。每个服务器显示来源（settings / 插件命名空间）、脱敏目标、耗时与是否配置认证；失败给可复制 remedy，静态无效的服务器不启动；支持一次调用单个工具或读取单个资源（`ih mcp call|read`），不消耗模型轮次；探测受超时约束（默认 15s，上限 300s），URL 与错误详情脱敏（userinfo 密码 / 敏感查询参数 / header·env 密钥）；页面只读、不写设置、不在打开时启动任何进程 | `mcp/inventory.py` + `mcp/config.py`（`ih mcp` 同源） |
 
 **操作边界（安全默认）**：P2/P3/P6 涉及写操作（启动/停止/恢复 checkpoint/保存配置）一律「只读默认 + 显式确认 + 写入前备份 + 失败回滚」，与 CLI 既有语义一致。
 
@@ -1110,6 +1112,9 @@ harness/iterate-plugin/
 | `skills/_frontmatter.py` | SKILL.md frontmatter 共享解析：容忍 UTF-8 BOM 与 CRLF，供用户技能与插件技能共用，坏 YAML 降级为正文启发式 |
 | `personalization/inventory.py` | 本地环境规则只读模型：读取 facts/rules，输出事实、类型计数、注入文本/字符数、`facts_json` / `rules_md` / `rules_stale` 问题与文本/Markdown 渲染（`ih personalization` 的 list/show/export 与 `GET /api/v1/personalization` 同源） |
 | `personalization/rules.py` | 环境事实存储的唯一读写入口：读取绝不建目录、写入走原子替换、读改写共用文件锁、损坏 JSON 降级为问题而非抛错；提供 `remove_fact` / `clear_facts` 并在删除后按剩余事实重建 `rules.md` |
+| `mcp/config.py` | settings 与插件 MCP 配置的**唯一合并实现**并保留来源：settings 优先、插件服务器命名空间化为 `<plugin>:<name>`，返回 `(config, source)`；工作台与运行时 `McpClientManager` 使用同一结果，不再各自推导合并 |
+| `mcp/inventory.py` | MCP 工作台只读模型 + 有界探测：`build_mcp_inventory` / `probe_mcp_server(s)` / `call_mcp_tool` / `read_mcp_resource`；静态校验与实时状态、工具/资源、失败 remedy，URL 与错误详情脱敏，默认 15s / 上限 300s，运行中的事件循环也能安全执行（独立线程跑协程） |
+| `web/routes/mcp.py` | MCP 工作台只读路由：`GET /mcp`（`probe` / `only` / `timeout_ms`；未知服务器 404）；普通 `def` 在 worker 线程执行，探测拥有独立事件循环，不阻塞服务器 |
 | `hooks/inventory.py` | 已注册钩子只读清单 + 未知事件名与静态配置问题报告（命令不存在/URL 畸形/空提示；`ih hooks list` / `GET /api/v1/hooks` / capabilities 的 `hooks` 段） |
 | `hooks/testing.py` | 钩子试运行（`ih hooks test`）：与引擎同一注册表、同一执行器、同一台账；command/http 真跑，prompt/agent 无模型时明确 skipped，`--dry-run` 绝不执行；`--require-match` 供 CI 断言 |
 | `permissions/inventory.py` | 权限策略只读投影 + 决策模拟：`build_permission_policy`（合并边界 + 配置问题）/ `simulate_permission_decision`（复用引擎归一化与检查器，`ih permissions` / `GET /api/v1/permissions`）；`checker.build_permission_checker` 增 `cwd` 参数让策略可针对任意项目根构建 |
@@ -1130,6 +1135,7 @@ harness/iterate-plugin/
 | GET | `/api/v1/config` | 配置只读视图（key 脱敏） | `ConfigView` |
 | PUT | `/api/v1/config` | 校验后写回（备份 + 回滚） | `SaveResult` |
 | GET | `/api/v1/capabilities` | 工具/命令/技能/插件/MCP 实际加载清单 + 静态配置问题；只读、无网络 | `CapabilitiesView` |
+| GET | `/api/v1/mcp` | 已配置 MCP 服务器清单；`probe=true` 时逐个启动一次并返回工具/资源，`only` 逗号分隔收窄（未知名称 404），`timeout_ms` 1..300000；只读、默认不启动服务器、目标与错误脱敏 | `McpView` |
 | GET | `/api/v1/events?stream=status` | SSE 实时推送 | `text/event-stream` |
 | POST | `/api/v1/schedules` | 登记/更新 canonical 定时快审（审计 + 确认，跨目录迁移需 `replace=true`，否则 409） | `OperationResult` |
 | POST | `/api/v1/schedules/enabled` | 启用/停用一条已登记计划（审计 + 确认） | `OperationResult` |
