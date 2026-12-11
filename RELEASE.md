@@ -2963,6 +2963,37 @@ stamp 不匹配会自动重装到新 tag。
 >         `npm run build && npm run build:client` 干净、`dist/` 与 `lib/client.js` 与
 >         `src/` 齐步。
 
+>         **3.24.0 发布记录（2026-12-11）**：对话用户消息操作（`conversation.chat.user-actions`）
+>         + 四项审计修复。
+>         **取号**：新增一个 UI 槽位贡献（用户消息图标操作行三操作），纯增量，按语义化版本为
+>         minor（3.23.0 → 3.24.0）。
+>         **上游 dsh**：`dsh-v0.2.3-alpha.4`（2026-12-05），已声明 compatible（v3.23.0 起），
+>         本轮无新版本。槽契约核验（`packages/client/ui-chat/src/client/contract/slots.ts` +
+>         `MessageItem.tsx`）：`conversation.chat.user-actions` 为 kind=list、scope=session、
+>         owner=`{messageId}`，贡献经 `renderSlot(..., {messageId})` 传给 `MessageIconActions`
+>         作为 `extraActions`（宿主复制与分支按钮之间）。
+>         **C 类净新增（用户可感知）**：开启轮次的那条用户消息的图标操作行新增「预检 /
+>         Preflight」「复算门禁 / Recompute gate」「拉取快照 / Pull snapshot」三操作；每按钮只
+>         复制指令（模型经审批门禁调工具，绝不点击执行/写盘——不绕过 `tools/pre-execute`）；
+>         复算载荷取自会话转录（`deriveQualityGateComputeInput`，与 F8 同源，无转录回退裸
+>         `{operation:"compute"}`）；合成投影空渲染、早于该槽位的宿主 inject no-op 降级。
+>         **审计修复（1 MEDIUM + 3 LOW）**：`report.ts` `write:true` 裸 `writeFileSync` →
+>         `writeTextAtomic`（tmp+fsync+rename）；`trend-model.ts` weak-dimension `runs` 不再把
+>         终止的 pass 点计入；`live.ts` `readLive` 只接受封闭联合 `LIVE_ACTIVITY_TYPES` 的
+>         `type`（tool/target 必须字符串）；`session-cache.ts` 键控 `byId` FIFO 上限 64 +
+>         `resetSessionCache` 钩子。
+>         **验证**：主仓 `npm run typecheck` 三程序 0 错误、`npm test` 全绿（user-actions 6 +
+>         session-cache 5 + client-render +5 + report +1 + trend-model +1 + live +1，另修正
+>         trend-model 一处错误期望）；`npm run build && npm run build:client` 干净、`dist/` 与
+>         `lib/client.js` 与 `src/` 齐步；`.release/iterate-plugin` `npm ci` + typecheck +
+>         同套测试全绿。
+>         **发布**：主仓推送 origin/main；独立仓走 `.release/iterate-plugin` 回退（subtree
+>         split 非快进），`git pull origin main` + rsync + commit + push plugin-origin/main，
+>         tag `v3.24.0`，npm publish（`.release/iterate-plugin`），npm `latest` 验证 `3.24.0`。
+>         **清洁门禁**：工作区干净、origin/main 同步、plugin-origin/main 同步、Dependabot 0、
+>         issue/PR 0、branches/worktrees pruned。**遗留**：见 §14 v3.24 backlog ①
+>         （`environment` 工具元数据 / Environment 远端执行）。
+
 >         **3.23.0 发布记录（2026-12-09）**：跨会话质量趋势档案 + F12 趋势面板。
 >         **取号**：新增 `iterate_trend` 工具 + F12 新标签页，纯增量，按语义化版本为 minor
 >         （3.22.0 → 3.23.0）。
