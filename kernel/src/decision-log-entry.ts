@@ -73,22 +73,37 @@ export const PAYLOAD_RESERVED_KEYS = ["__proto__"] as const;
  * it nests. `Object.keys` skips symbol keys, so a symbol can never carry one of
  * these names past the guard.
  */
-export function reservedPayloadKeys(value: unknown, path = ""): string[] {
-  if (value === null || typeof value !== "object") return [];
-  if (Array.isArray(value)) {
-    const out: string[] = [];
-    value.forEach((item, index) => {
-      out.push(...reservedPayloadKeys(item, `${path}[${index}]`));
-    });
-    return out;
-  }
-  const record = value as Record<string, unknown>;
+/**
+ * Iterative so the walk is total. Both callers run it on a RAW payload *before*
+ * the canonical-size bound (`PAYLOAD_MAX_CANONICAL_LENGTH`) is applied, and a
+ * payload that is still small in bytes can be nested deeply enough to overflow
+ * the JS call stack (`"[".repeat(2500)…` is ~5000 canonical chars, well inside
+ * the 8192 bound, but ~2500 levels deep). A recursive walk would die there with
+ * a bare `RangeError` — `code` undefined, no `remedy` — the one failure a caller
+ * dispatching on `err.code` cannot see, on the write path *and* on the
+ * `verifyDecisionLogText` read path that promises never to throw. An explicit
+ * stack reaches every depth a size-valid payload can carry.
+ */
+export function reservedPayloadKeys(value: unknown): string[] {
   const out: string[] = [];
-  for (const key of Object.keys(record)) {
-    if ((PAYLOAD_RESERVED_KEYS as readonly string[]).includes(key)) {
-      out.push(path === "" ? key : `${path}.${key}`);
+  const stack: Array<{ v: unknown; path: string }> = [{ v: value, path: "" }];
+  while (stack.length > 0) {
+    const { v, path } = stack.pop()!;
+    if (v === null || typeof v !== "object") continue;
+    if (Array.isArray(v)) {
+      v.forEach((item, index) => {
+        stack.push({ v: item, path: `${path}[${index}]` });
+      });
+      continue;
     }
-    out.push(...reservedPayloadKeys(record[key], path === "" ? key : `${path}.${key}`));
+    const record = v as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+      const at = path === "" ? key : `${path}.${key}`;
+      if ((PAYLOAD_RESERVED_KEYS as readonly string[]).includes(key)) {
+        out.push(at);
+      }
+      stack.push({ v: record[key], path: at });
+    }
   }
   return out;
 }
@@ -105,19 +120,27 @@ function unrepresentableNumber(value: number): boolean {
 }
 
 /** Paths of every raw number in a payload that only some readers can reproduce. */
-function unrepresentablePayloadNumbers(value: unknown, path = ""): string[] {
-  if (typeof value === "number") {
-    return unrepresentableNumber(value) ? [path === "" ? "<root>" : path] : [];
-  }
-  if (typeof value !== "object" || value === null) return [];
+/**
+ * Iterative for the same reason as `reservedPayloadKeys`: it runs on the raw
+ * payload and must be total at any depth a size-valid payload can reach.
+ */
+function unrepresentablePayloadNumbers(value: unknown): string[] {
   const out: string[] = [];
-  if (Array.isArray(value)) {
-    value.forEach((item, index) => out.push(...unrepresentablePayloadNumbers(item, `${path}[${index}]`)));
-    return out;
-  }
-  for (const key of Object.keys(value as Record<string, unknown>)) {
-    const child = `${path === "" ? "" : path + "."}${key}`;
-    out.push(...unrepresentablePayloadNumbers((value as Record<string, unknown>)[key], child));
+  const stack: Array<{ v: unknown; path: string }> = [{ v: value, path: "" }];
+  while (stack.length > 0) {
+    const { v, path } = stack.pop()!;
+    if (typeof v === "number") {
+      if (unrepresentableNumber(v)) out.push(path === "" ? "<root>" : path);
+      continue;
+    }
+    if (typeof v !== "object" || v === null) continue;
+    if (Array.isArray(v)) {
+      v.forEach((item, index) => stack.push({ v: item, path: `${path}[${index}]` }));
+      continue;
+    }
+    for (const key of Object.keys(v as Record<string, unknown>)) {
+      stack.push({ v: (v as Record<string, unknown>)[key], path: path === "" ? key : `${path}.${key}` });
+    }
   }
   return out;
 }
@@ -145,7 +168,20 @@ export const DecisionLogEntrySchema = z.strictObject({
   outcome: DecisionOutcomeSchema,
   createdAt: z.string().regex(ISO_MILLIS_PATTERN),
   kind: z.string().regex(DECISION_KIND_PATTERN).optional(),
-  round: z.number().int().min(0).optional(),
+  round: z
+    .number()
+    .int()
+    .min(0)
+    // Same `-0` rule the payload enforces (see `unrepresentableNumber`): `-0`
+    // canonicalises to `0` here while Python's `json.loads` decodes `-0.0` as a
+    // float and refuses it, so a digest over the recorded value could not be
+    // recomputed by every reader. `sequence` is ledger-derived and never
+    // producer-supplied, so only `round` needs this at the top level.
+    .refine((value) => !Object.is(value, -0), {
+      message:
+        "`round` cannot be `-0`: it canonicalises to `0` but a Python reader decodes `-0.0` as a float and refuses it, so the digest over it would not be recomputable by every reader"
+    })
+    .optional(),
   dimension: z.string().regex(DIMENSION_ID_PATTERN).max(DIMENSION_ID_MAX_LENGTH).optional(),
   // `z.record` copies values with `out[key] = value`, which for `__proto__`
   // invokes the `Object.prototype` accessor: the key is stripped from the parsed

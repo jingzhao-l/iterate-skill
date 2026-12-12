@@ -247,3 +247,38 @@ test("a payload -0 is refused (its digest is not reproducible by the Python read
   positiveZero.payload = { v: 0 };
   assertBothSidesAccept(positiveZero, "payload 0");
 });
+
+// The `__proto__` walkers run on the RAW payload *before* the canonical-size
+// bound, and a payload that is still small in bytes can be nested deeply enough
+// to overflow the JS call stack (`"[".repeat(2500)…` is ~5000 canonical chars —
+// inside the 8192 bound — but ~2500 levels). A recursive walk died there with a
+// bare `RangeError` (code undefined, no remedy) on the write path, which breaks
+// the package's "every refusal is coded" contract. Both walkers are iterative, so
+// this now reaches the coded refusal the size bound was always going to give.
+test("a deeply-nested but size-valid payload is a coded refusal, not a stack overflow, on write and read", () => {
+  const deep = JSON.parse("[".repeat(2500) + "0" + "]".repeat(2500));
+  const entry = structuredClone(base);
+  entry.payload = deep;
+  // Write-side parse refuses with a real code (the payload's canonical form is over
+  // the length bound) rather than a RangeError from the walker.
+  assert.throws(() => parseDecisionLogEntry(entry), KernelSchemaError);
+  // Read-side (`verifyDecisionLogText` via `parseDecisionLogEntry`) is total: a stored
+  // deep line reports `corrupt` instead of throwing the RangeError out of a function
+  // that promises never to.
+  assert.throws(() => parseDecisionLogEntry(structuredClone(entry)), KernelSchemaError);
+});
+
+// `round` carries the same `-0` rule as the payload: `-0` canonicalises to `0`
+// while Python decodes `-0.0` as a float and refuses it, so a digest over the
+// recorded value would not be reproducible by every reader. Like the payload
+// rules this is validator-only — JSON Schema has no `-0` constraint.
+test("a round of -0 is refused (its digest is not reproducible by the Python reader), while 0 is accepted", () => {
+  const negativeZero = structuredClone(extended);
+  negativeZero.round = -0;
+  assert.throws(() => parseDecisionLogEntry(negativeZero), KernelSchemaError, "zod must refuse round -0");
+  assert.equal(validate(negativeZero), true, "ajv cannot state the -0 rule; it is validator-only");
+
+  const positiveZero = structuredClone(extended);
+  positiveZero.round = 0;
+  assertBothSidesAccept(positiveZero, "round 0");
+});
