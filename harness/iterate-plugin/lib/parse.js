@@ -1030,6 +1030,24 @@ export function isExperienceBankResult(obj) {
 }
 
 /**
+ * Check whether `obj` is an `iterate_experience match` result node. Match
+ * results carry a `matches` array (each match names the finding index, the
+ * score, the reasons, and the full matched entry) rather than `entries`.
+ *
+ * @param {unknown} obj
+ * @returns {boolean}
+ */
+export function isExperienceMatchResult(obj) {
+  if (!obj || typeof obj !== 'object') return false
+  const o = /** @type {Record<string, unknown>} */ (obj)
+  return (
+    Array.isArray(safeGet(o, 'matches')) &&
+    typeof safeGet(o, 'count') === 'number' &&
+    safeGet(o, 'operation') === 'match'
+  )
+}
+
+/**
  * Check whether `obj` is an `iterate_defense_events` result node. `list` carries
  * an `events` array, `counts` / `record` carry a `counts` map. Either shape is
  * enough to render the F10 defense event stream.
@@ -1105,6 +1123,11 @@ function findQualityGateInObject(obj) {
 /** Deep-find the first `iterate_experience` result node inside `obj`. */
 function findExperienceResultInObject(obj) {
   return findFirstInObject(obj, (o) => isExperienceBankResult(o))
+}
+
+/** Deep-find the first `iterate_experience match` result node inside `obj`. */
+function findExperienceMatchInObject(obj) {
+  return findFirstInObject(obj, (o) => isExperienceMatchResult(o))
 }
 
 /** Deep-find the first `iterate_defense_events` result node inside `obj`. */
@@ -1259,6 +1282,35 @@ export function scanSessionForQualityGate(session) {
 }
 
 /**
+ * Normalize one persisted/echoed experience entry into a JSON-safe object.
+ * Shared by the bank and match normalizers so the F9 panel has one entry shape
+ * regardless of which operation produced it.
+ *
+ * @param {unknown} raw
+ * @returns {Record<string, unknown>}
+ */
+export function normalizeExperienceEntry(raw) {
+  const asNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+  const asStr = (v) => (typeof v === 'string' ? v : '')
+  const asArr = (v) => (Array.isArray(v) ? /** @type {unknown[]} */ (v) : [])
+  const rec = /** @type {Record<string, unknown>} */ (raw && typeof raw === 'object' ? raw : {})
+  return {
+    id: asStr(safeGet(rec, 'id')),
+    timestamp: asStr(safeGet(rec, 'timestamp')),
+    dimension: asStr(safeGet(rec, 'dimension')),
+    pattern: asStr(safeGet(rec, 'pattern')),
+    description: asStr(safeGet(rec, 'description')),
+    verifiedFix: asStr(safeGet(rec, 'verifiedFix')),
+    findingSummary: asStr(safeGet(rec, 'findingSummary')),
+    severity: asStr(safeGet(rec, 'severity')),
+    hitCount: asNum(safeGet(rec, 'hitCount')),
+    lastHitAt: asStr(safeGet(rec, 'lastHitAt')) || null,
+    files: asArr(safeGet(rec, 'files')).map((f) => (typeof f === 'string' ? f : '')),
+    tags: asArr(safeGet(rec, 'tags')).map((t) => (typeof t === 'string' ? t : '')),
+  }
+}
+
+/**
  * Normalize an `iterate_experience` result node into a JSON-safe object.
  * `get`/`add` results (single `entry`) are folded into the `entries` array so
  * the F9 panel has one rendering path regardless of operation.
@@ -1272,7 +1324,6 @@ export function normalizeExperienceBankResult(raw) {
     : {}
   const asNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
   const asStr = (v) => (typeof v === 'string' ? v : '')
-  const asArr = (v) => (Array.isArray(v) ? /** @type {unknown[]} */ (v) : [])
   const entry = safeGet(src, 'entry')
   const rawEntries = Array.isArray(safeGet(src, 'entries'))
     ? /** @type {unknown[]} */ (safeGet(src, 'entries'))
@@ -1282,21 +1333,41 @@ export function normalizeExperienceBankResult(raw) {
     count: asNum(safeGet(src, 'count')),
     totalHits: asNum(safeGet(src, 'totalHits')),
     added: safeGet(src, 'added') === true,
-    entries: rawEntries.map((e) => {
-      const rec = /** @type {Record<string, unknown>} */ (e && typeof e === 'object' ? e : {})
+    entries: rawEntries.map((e) => normalizeExperienceEntry(e)),
+  }
+}
+
+/**
+ * Normalize an `iterate_experience match` result node. Every match carries the
+ * full entry so F9 can render (and adopt) a match without a second tool call.
+ *
+ * @param {Record<string, unknown> | null | undefined} raw
+ * @returns {Record<string, unknown>}
+ */
+export function normalizeExperienceMatchResult(raw) {
+  const src = raw && typeof raw === 'object'
+    ? /** @type {Record<string, unknown>} */ (raw)
+    : {}
+  const asNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+  const asStr = (v) => (typeof v === 'string' ? v : '')
+  const asArr = (v) => (Array.isArray(v) ? /** @type {unknown[]} */ (v) : [])
+  const rawMatches = Array.isArray(safeGet(src, 'matches'))
+    ? /** @type {unknown[]} */ (safeGet(src, 'matches'))
+    : []
+  return {
+    operation: 'match',
+    count: asNum(safeGet(src, 'count')),
+    considered: asNum(safeGet(src, 'considered')),
+    findings: asNum(safeGet(src, 'findings')),
+    totalHits: asNum(safeGet(src, 'totalHits')),
+    matches: rawMatches.map((rawMatch) => {
+      const rec = /** @type {Record<string, unknown>} */ (rawMatch && typeof rawMatch === 'object' ? rawMatch : {})
       return {
-        id: asStr(safeGet(rec, 'id')),
-        timestamp: asStr(safeGet(rec, 'timestamp')),
-        dimension: asStr(safeGet(rec, 'dimension')),
-        pattern: asStr(safeGet(rec, 'pattern')),
-        description: asStr(safeGet(rec, 'description')),
-        verifiedFix: asStr(safeGet(rec, 'verifiedFix')),
-        findingSummary: asStr(safeGet(rec, 'findingSummary')),
-        severity: asStr(safeGet(rec, 'severity')),
-        hitCount: asNum(safeGet(rec, 'hitCount')),
-        lastHitAt: asStr(safeGet(rec, 'lastHitAt')) || null,
-        files: asArr(safeGet(rec, 'files')).map((f) => (typeof f === 'string' ? f : '')),
-        tags: asArr(safeGet(rec, 'tags')).map((t) => (typeof t === 'string' ? t : '')),
+        findingIndex: asNum(safeGet(rec, 'findingIndex')),
+        score: asNum(safeGet(rec, 'score')),
+        reasons: asArr(safeGet(rec, 'reasons')).map((r) => asStr(r)),
+        matchedFields: asArr(safeGet(rec, 'matchedFields')).map((f) => asStr(f)),
+        entry: normalizeExperienceEntry(safeGet(rec, 'entry')),
       }
     }),
   }
@@ -1318,6 +1389,25 @@ export function scanSessionForExperienceBank(session) {
   // Same deep-scan fallback as the quality-gate scanner (see above).
   const loose = findFirstInObject(session, isExperienceBankResult)
   return loose ? normalizeExperienceBankResult(loose) : null
+}
+
+/**
+ * Scan a session snapshot for the latest `iterate_experience match` result and
+ * return its normalized matches (or null when the session has none). Match
+ * results are a distinct shape from bank list/search results, so they get their
+ * own scanner and the F9 panel can render both independently.
+ *
+ * @param {unknown} session
+ * @returns {Record<string, unknown> | null}
+ */
+export function scanSessionForExperienceMatch(session) {
+  const node = latestToolResultNode(session, 'iterate_experience', findExperienceMatchInObject)
+  if (node !== null) {
+    const found = findExperienceMatchInObject(node)
+    if (found) return normalizeExperienceMatchResult(found)
+  }
+  const loose = findFirstInObject(session, isExperienceMatchResult)
+  return loose ? normalizeExperienceMatchResult(loose) : null
 }
 
 /**
@@ -2650,6 +2740,24 @@ export function buildExperienceListInstruction() {
     '请调用 `iterate_experience` 列出经验银行中的所有经验，并把完整返回结果回显到会话里：\n\n' +
     '```json\n' +
     `${JSON.stringify({ operation: 'list' }, null, 2)}\n` +
+    '```'
+  )
+}
+
+/**
+ * `iterate_experience` match instruction (F9 "match current findings" button).
+ * The payload carries the findings currently rendered by the observatory; the
+ * backend normalizes them and ranks historical experiences against each one.
+ *
+ * @param {unknown[] | null | undefined} findings
+ * @returns {string}
+ */
+export function buildExperienceMatchInstruction(findings) {
+  const payloadFindings = Array.isArray(findings) ? findings : []
+  return (
+    '请调用 `iterate_experience` 用当前 findings 匹配历史经验（按维度/文件/严重度/文本相似度打分），并把完整返回结果回显到会话里：\n\n' +
+    '```json\n' +
+    `${JSON.stringify({ operation: 'match', findings: payloadFindings }, null, 2)}\n` +
     '```'
   )
 }

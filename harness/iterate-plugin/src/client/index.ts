@@ -76,6 +76,7 @@ import {
   normalizeTranscript,
   scanSessionForQualityGate,
   scanSessionForExperienceBank,
+  scanSessionForExperienceMatch,
   scanSessionForDefenseEvents,
   scanSessionForPreflight,
   buildPreflightInstruction,
@@ -117,6 +118,7 @@ import {
   deriveQualityGateComputeInput, // v3.17: manifest → compute input reducer
   buildTriageReadbackInstruction, // #7: close the write-back loop
   buildExperienceListInstruction, // #3/#10: JSON list payload for F9
+  buildExperienceMatchInstruction, // v3.25: current findings → experience match payload
   buildDefenseEventsListInstruction, // #3/#10: JSON list payload for F10
   buildConfigFieldInstruction, // #8: field → iterate_config write instruction
   configFieldByKey, // #8: field lookup for the settings picker
@@ -443,6 +445,23 @@ interface ObsExperienceResult {
   totalHits?: number
   added?: boolean
   entries?: ObsExperienceEntry[]
+}
+
+interface ObsExperienceMatch {
+  findingIndex?: number
+  score?: number
+  reasons?: string[]
+  matchedFields?: string[]
+  entry?: ObsExperienceEntry
+}
+
+interface ObsExperienceMatchResult {
+  operation?: string
+  count?: number
+  considered?: number
+  findings?: number
+  totalHits?: number
+  matches?: ObsExperienceMatch[]
 }
 
 interface ObsDefenseEvent {
@@ -2673,6 +2692,12 @@ function latestQualityGate(session: unknown): ObsQualityGate | null {
 function latestExperienceBank(session: unknown): ObsExperienceResult | null {
   if (!session) return null
   return scanSessionForExperienceBank(session) as ObsExperienceResult | null
+}
+
+/** Find the latest experience-match result inside a session snapshot. */
+function latestExperienceMatch(session: unknown): ObsExperienceMatchResult | null {
+  if (!session) return null
+  return scanSessionForExperienceMatch(session) as ObsExperienceMatchResult | null
 }
 
 /** Find the latest defense-events result inside a session snapshot. */

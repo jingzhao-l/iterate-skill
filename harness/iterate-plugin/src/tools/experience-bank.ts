@@ -11,6 +11,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { resolveProjectRootForExec } from '../config-loader.ts'
 import { withProjectLock } from '../file-lock.ts'
 import { readExperienceBank, writeExperienceBank, searchExperienceEntries, upsertExperience, removeExperience, isValidExperienceId, MAX_EXPERIENCE_ID_LENGTH } from './experience-store.ts'
+import { matchExperiences, normalizeExperienceFinding } from '../experience-match.ts'
 import { resultHeadline } from './present.ts'
 import type { ExperienceEntryInput } from './experience-store.ts'
 import type { ExperienceEntry } from '../types.ts'
@@ -94,8 +95,11 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
       },
       description:
         'Query or extend the experience bank: browse/search historical fixes and patterns, ' +
+        'match current findings against verified experiences, ' +
         'or record a new verified fix (operation:"add"). ' +
         'List/search/get return matching entries with hit counts, verified fixes, and related context. ' +
+        '"match" ranks stored experiences against an array of current findings (dimension, file, ' +
+        'severity, summary texts) and returns the best historical fix for each, with a score and reasons. ' +
         '"add" upserts an experience entry into .iterate/experience.json — a repeat of the same ' +
         'pattern+dimension increments its hit count instead of duplicating it. ' +
         '"remove" deletes an entry by id (useful for pruning stale or incorrect experiences). ' +
@@ -103,8 +107,8 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
       parameters: {
         operation: {
           type: 'string',
-          description: 'Operation: list (browse all), search (by query), get (by id), add (add a new experience), remove (delete by id). Default: list.',
-          enum: ['list', 'search', 'get', 'add', 'remove'],
+          description: 'Operation: list (browse all), search (by query), get (by id), match (rank experiences against findings), add (add a new experience), remove (delete by id). Default: list.',
+          enum: ['list', 'search', 'get', 'match', 'add', 'remove'],
         },
         query: {
           type: 'string',
@@ -118,6 +122,14 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
           type: 'array',
           items: { type: 'string' },
           description: 'Filter by tags (AND logic).',
+        },
+        findings: {
+          type: 'json',
+          description:
+            'Finding objects to match against the bank (required for match). Each finding may carry ' +
+            'dimension, severity, file, line, summary, failure_scenario, suggested_fix (transcript shape) ' +
+            'or message/text/description/findingSummary aliases. Entries are scored on dimension, file, ' +
+            'severity, prose overlap and tags.',
         },
         id: {
           type: 'string',
@@ -152,6 +164,9 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
             count: { type: 'integer' },
             entries: { type: 'json' },
             entry: { type: 'json' },
+            matches: { type: 'json' },
+            considered: { type: 'integer' },
+            findings: { type: 'integer' },
             totalHits: { type: 'integer' },
             added: { type: 'boolean' },
             errors: { type: 'json' },
@@ -176,6 +191,33 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
           }
           if (value.operation === 'remove') {
             return [{ type: 'text', text: `Removed experience entry. Bank now holds ${value.count ?? 0} entries (${value.totalHits ?? 0} cumulative hits).` }]
+          }
+          if (value.operation === 'match') {
+            const matches = (value.matches as unknown as Array<{
+              findingIndex?: number
+              score?: number
+              reasons?: string[]
+              entry?: ExperienceEntry
+            }> | undefined) ?? []
+            const lines = [
+              `Matched ${matches.length} experience(s) against ${value.findings ?? 0} finding(s) ` +
+                `(bank: ${value.considered ?? 0} entries, total hits: ${value.totalHits ?? 0})`,
+              '',
+            ]
+            for (const match of matches) {
+              const entry = match.entry
+              if (!entry) continue
+              lines.push(
+                `[${entry.id}] ${entry.pattern} — score ${match.score ?? 0} ` +
+                  `(finding #${(match.findingIndex ?? 0) + 1}, hits: ${entry.hitCount ?? 0})`,
+              )
+              if (Array.isArray(match.reasons) && match.reasons.length > 0) {
+                lines.push(`  why: ${match.reasons.join('; ')}`)
+              }
+              if (entry.verifiedFix) lines.push(`  fix: ${entry.verifiedFix}`)
+            }
+            if (matches.length === 0) lines.push('No stored experience matched the supplied findings.')
+            return [{ type: 'text', text: lines.join('\n') }]
           }
           if (value.operation === 'get' && value.entry) {
             const entry = value.entry as unknown as ExperienceEntry
@@ -298,6 +340,53 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
               totalHits: next.totalHits,
             }
           })
+        }
+
+        // `match` is read-only and takes the caller's current findings as its
+        // only input. Missing/non-array findings are a contract error; an empty
+        // array is a legitimate no-op (the UI disables the button when there is
+        // nothing to match), and an array of unusable objects is reported
+        // instead of silently returning zero matches.
+        if (operation === 'match') {
+          const rawFindings = args.findings
+          if (!Array.isArray(rawFindings)) {
+            return {
+              ok: false,
+              kind: 'experience',
+              operation: 'match',
+              error: 'findings is required for match (an array of finding objects)',
+            }
+          }
+          const findings = rawFindings
+            .map((finding) => normalizeExperienceFinding(finding))
+            .filter((finding): finding is NonNullable<typeof finding> => finding !== null)
+          if (rawFindings.length > 0 && findings.length === 0) {
+            return {
+              ok: false,
+              kind: 'experience',
+              operation: 'match',
+              error: 'findings must contain at least one object with a dimension, file, or summary text',
+            }
+          }
+          const bank = readExperienceBank(projectRoot)
+          let candidates = bank.entries
+          if (typeof args.dimension === 'string' && args.dimension) {
+            candidates = candidates.filter((e) => e.dimension === args.dimension)
+          }
+          if (Array.isArray(args.tags) && args.tags.length > 0) {
+            candidates = candidates.filter((e) => args.tags!.every((t: string) => Array.isArray(e.tags) && e.tags.includes(t)))
+          }
+          const matches = matchExperiences(candidates, findings, { limit })
+          return {
+            ok: true,
+            kind: 'experience',
+            operation: 'match',
+            count: matches.length,
+            considered: candidates.length,
+            findings: findings.length,
+            matches: matches as unknown as JsonValue,
+            totalHits: bank.totalHits ?? 0,
+          }
         }
 
         // `get`/`search` require their argument: silently falling through to
