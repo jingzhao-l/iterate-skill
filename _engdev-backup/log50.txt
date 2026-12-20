@@ -1,0 +1,50 @@
+2a178ca5 fix(consumers): 追平 iterate-kernel 0.1.23 -> 0.1.24（Python fixtures manifest + plugin pin + lock）
+77f1f68d fix(kernel): payload 走查改迭代 + round 拒绝 -0（0.1.24）
+923e9d98 feat(harness): appearance & input workbench (ih appearance + WebUI page, v2.35.0)
+5daf4253 release(plugin): iterate-plugin 3.24.0 — conversation.chat.user-actions slot + 4 audit fixes (dsh 0.2.3-alpha.4 compat)
+bd79181e feat(harness): plugin workbench (ih plugins + WebUI 插件 page, v2.34.0)
+6bd9c9b6 docs(design): record dsh alpha.4 Environment adoption backlog
+43aea60a docs(release): record iterate-plugin 3.23.0 publish evidence
+8c17a8db chore(plugin): ignore node_modules in the standalone plugin tree
+ff63943a release(plugin): iterate-plugin 3.23.0 — cross-session quality trend archive + F12 trend panel (dsh 0.2.3-alpha.4 compat)
+043c2cfe feat(mcp): add live MCP server workbench and harden personalization stores (2.33.0)
+1e9a0c21 fix(consumers): 追平 iterate-kernel 0.1.22 -> 0.1.23（Python fixtures manifest + plugin pin + lock）
+a40e8d88 fix(kernel): README 与 zod 契约闸注释改回实际形状（0.1.23）
+07a25f37 ci(dependabot): carry weekly Actions updates in the harness subtree
+9f5872ef ci(npm): publish only on tag push; skip already-published versions
+6681d405 docs(changelog): note kernel fixture sync in 2.32.0
+4b50856e feat(personalization): add local environment-rules workbench (2.32.0)
+1f1cd096 chore(consumers): 追平 iterate-kernel 0.1.21 -> 0.1.22（Python fixtures manifest + plugin pin）
+bd283b5b fix(kernel): 转录路径把 canonical 拒绝包成 KERNEL_E_DECISION_PAYLOAD，不再放走外来错误（0.1.22）
+3db6f708 feat(skills): add read-only Skills Workbench with effective resolution
+8d6711e8 feat(web): add launch preflight and report generation, fix severity case
+a3c972cb chore(consumers): 追平 iterate-kernel 0.1.20 -> 0.1.21（Python fixtures manifest + plugin）
+485bc0e8 fix(kernel): 导出的 entry schema 自证拒绝 __proto__ payload 键，payload 拒绝 -0（0.1.21）
+93466fd0 fix(deps): upgrade ws to 8.23.1 in terminal frontend
+336c1334 fix(deps): upgrade react-router-dom to 7.18.7 for two medium advisories
+926f20ec feat(validate): expose trusted validation inventory and runs in console + CLI
+455c1754 test(ci): isolate append_github_summary from the runner's env
+771a8e23 docs(changelog): record 3.24.0 review fixes and final test count
+004c5d7e fix(trend): actionable error when .iterate exists as a file
+0dc162f1 fix(guard): report git probe timeouts as skipped, not clean/failed
+229ad94a fix(init): suppress TTY spinner under --json
+8f4654bf docs(zh): document iterate trend in README.zh-CN
+e6b6d26c chore(release): iterate-skill 3.24.0
+44150014 feat(trend): add project health history command (iterate trend)
+2befd0b9 feat(harness): WebUI 外部运行控制 + control status 崩溃修复（2.28.0）
+d6f7ecba chore(consumers): 追平 iterate-kernel 0.1.19 -> 0.1.20（Python fixtures manifest + plugin）
+af6060e7 fix(kernel): 读侧拒绝自相矛盾的 dimension totals，entryId 拒绝带上稳定错误码
+605ec9c3 test: make resume flag-conflict assertion color-safe (CI FORCE_COLOR)
+18be5ba0 chore(consumers): 追平 iterate-kernel 0.1.18 -> 0.1.19（Python fixtures manifest + plugin）
+1ff89002 fix(kernel): 拒绝 decision-log payload 里的非整数浮点（跨语言对拍缺陷）
+b845666f feat(harness): 无头断点续跑 + GitHub Step Summary + 报告下载（2.27.0）
+91165647 chore(release): iterate-skill 3.20.0
+cce49fcb docs(skill): 根文档同步——iterate template ci-workflow 模板 + report --github-summary（另一任务已完成 WIP，提交推送保留）
+17395cb6 release(plugin): iterate-plugin 3.22.0 — triage remove/clear un-triage + F3 undo/clear entries + dsh 0.2.3-alpha.2 compat
+f3993c84 feat(template): add bundled GitHub Actions CI workflow template
+7bb05ed1 feat(report): append report to GitHub Actions run summary (--github-summary)
+878e115e feat(harness): 防御守卫可观测——defense 台账/清单/手动检查 + WebUI 页 + doctor（2.26.0）
+04a7cbf0 chore(consumers): iterate-harness Python fixtures 与 iterate-plugin 消费方追平 0.1.18
+bf223209 fix(kernel): summary 的截断与校验不再产出/误抛孤立代理项（0.1.18）
+6656c151 fix(test): keep release-meta chain check green in CI's shallow checkout
+8d4ac80d docs(plugin): restore DESIGN v3.21 record + correct 3.21.0 test count in CHANGELOG

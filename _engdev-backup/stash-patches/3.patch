@@ -1,0 +1,2061 @@
+diff --git a/harness/iterate-harness/tests/test_services/test_compact.py b/harness/iterate-harness/tests/test_services/test_compact.py
+index 7e566787..bb95dd0b 100644
+--- a/harness/iterate-harness/tests/test_services/test_compact.py
++++ b/harness/iterate-harness/tests/test_services/test_compact.py
+@@ -638,7 +638,7 @@ def test_should_autocompact_uses_custom_context_window():
+ 
+ 
+ def test_extract_attachment_paths_keeps_letters_after_n() -> None:
+-    from iterate_harness.engine.messages import ConversationMessage, TextBlock
++    from iterate_harness.engine.messages import ConversationMessage
+     from iterate_harness.services.compact import _extract_attachment_paths
+ 
+     message = ConversationMessage.from_user_text(
+diff --git a/harness/iterate-plugin/README.md b/harness/iterate-plugin/README.md
+index 0eb6848f..954c2fd8 100644
+--- a/harness/iterate-plugin/README.md
++++ b/harness/iterate-plugin/README.md
+@@ -343,12 +343,14 @@ All runtime state lives under `.iterate/` at the project root (can be excluded v
+   `0.1.5-rc.1`, `0.1.5-rc.2`, `0.1.6-alpha.1`, `0.1.6-alpha.2`,
+   `0.1.7-alpha.1`, `0.1.7-alpha.2`, `0.1.7-rc.1`, `0.1.7-rc.2`, `0.2.0-rc.1`,
+   `0.2.0-rc.2`, `0.2.1-alpha.1`, `0.2.1-alpha.2`, `0.2.1-alpha.3`,
+-  `0.2.1-alpha.4` (21 releases, `0.1.1-rc.1` …
+-  `0.2.1-alpha.4`).
++  `0.2.1-alpha.4`, `0.2.1-alpha.5`, `0.2.1-rc.1`, `0.2.1-rc.2` (24 releases,
++  `0.1.1-rc.1` …
++  `0.2.1-rc.2`).
+   The plugin is built against `@deepseek-ai/dsh-tools` /
+-  `@deepseek-ai/dsh-util-values` `0.2.1-alpha.4` and uses only public contracts
+-  (tool registration, client slots + theme, bundle patch).
+-  It also declares `engines.dsh` (`>=0.1.1-rc.1`) so the dsh ≥ 0.2.1-alpha.4
++  `@deepseek-ai/dsh-util-values` `0.2.1-rc.2` and uses only public contracts
++  (tool registration, client slots + theme, bundle patch, and — since v3.9 —
++  the session state-record API for session-linked run records).
++  It also declares `engines.dsh` (`>=0.1.1-rc.1`) so the dsh ≥ 0.2.1-rc.2
+   runtime evaluates compatibility from that single range (earlier runtimes fall
+   back to the `@deepseek-ai/dsh-*` peer versions listed in `package.json`).
+ - **Disposable-Profile evidence (real, `dsh` CLI `0.1.1-rc.1`)**: on a temp
+diff --git a/harness/iterate-plugin/README.zh-CN.md b/harness/iterate-plugin/README.zh-CN.md
+index f84e07fa..e281f3f9 100644
+--- a/harness/iterate-plugin/README.zh-CN.md
++++ b/harness/iterate-plugin/README.zh-CN.md
+@@ -334,7 +334,7 @@ validation:
+ ### Node.js / DSH 兼容范围
+ 
+ - **Node.js**：`>=20`（`package.json` 的 `engines.node`）。
+-- **DSH**：`package.json` 的 `dsh.compatibility.dshReleases` 字段是发布兼容性的**唯一真源**（本 README 逐字镜像该字段；两者需同步更新）。以下官方版本声明为 `compatible`：`0.1.1-rc.1`、`0.1.2-alpha.4`、`0.1.2-alpha.5`、`0.1.2-rc.1`、`0.1.3-alpha.1`、`0.1.5-alpha.1`、`0.1.5-alpha.2`、`0.1.5-rc.1`、`0.1.5-rc.2`、`0.1.6-alpha.1`、`0.1.6-alpha.2`、`0.1.7-alpha.1`、`0.1.7-alpha.2`、`0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-alpha.2`、`0.2.1-alpha.3`、`0.2.1-alpha.4`（共 21 个版本，`0.1.1-rc.1` … `0.2.1-alpha.4`）。插件基于 `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-util-values` `0.2.1-alpha.4` 构建，只使用公开契约（工具注册、客户端 slots + theme、bundle patch）。插件同时声明 `engines.dsh`（`>=0.1.1-rc.1`），使 dsh ≥ 0.2.1-alpha.4 运行时只依据该范围判断兼容性（更早的运行时仍回退校验 `package.json` 中列出的 `@deepseek-ai/dsh-*` peer 版本）。
++- **DSH**：`package.json` 的 `dsh.compatibility.dshReleases` 字段是发布兼容性的**唯一真源**（本 README 逐字镜像该字段；两者需同步更新）。以下官方版本声明为 `compatible`：`0.1.1-rc.1`、`0.1.2-alpha.4`、`0.1.2-alpha.5`、`0.1.2-rc.1`、`0.1.3-alpha.1`、`0.1.5-alpha.1`、`0.1.5-alpha.2`、`0.1.5-rc.1`、`0.1.5-rc.2`、`0.1.6-alpha.1`、`0.1.6-alpha.2`、`0.1.7-alpha.1`、`0.1.7-alpha.2`、`0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-alpha.2`、`0.2.1-alpha.3`、`0.2.1-alpha.4`、`0.2.1-alpha.5`、`0.2.1-rc.1`、`0.2.1-rc.2`（共 24 个版本，`0.1.1-rc.1` … `0.2.1-rc.2`）。插件基于 `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-util-values` `0.2.1-rc.2` 构建，只使用公开契约（工具注册、客户端 slots + theme、bundle patch，以及 v3.9 起的会话状态记录接口）。插件同时声明 `engines.dsh`（`>=0.1.1-rc.1`），使 dsh ≥ 0.2.1-rc.2 运行时只依据该范围判断兼容性（更早的运行时仍回退校验 `package.json` 中列出的 `@deepseek-ai/dsh-*` peer 版本）。
+ - **一次性 Profile 证据（真实，`dsh` CLI `0.1.1-rc.1`）**：在临时 `$DSH_HOME` 下
+   `dsh plugin --profile <p> add <本仓库>` 约 449ms 完成安装；`dsh --profile <p>
+   --dump-config` 正确合成 `iterate-plugin` bundle patch；`dsh plugin --profile <p>
+diff --git a/harness/iterate-plugin/lib/client.js b/harness/iterate-plugin/lib/client.js
+index 2dd67cb1..0d53cc87 100644
+--- a/harness/iterate-plugin/lib/client.js
++++ b/harness/iterate-plugin/lib/client.js
+@@ -1,4 +1,4 @@
+-/* iterate-plugin client source-digest: fc3f99c3c9a74c891ce54564ac49e7a336441432dfafe0cb21775ee4afe8f411 */
++/* iterate-plugin client source-digest: 0ff6e64c8edb7432b2208de3b16cea510a90798095062f226a64e2f8a79c7a28 */
+ window.__ModuleLoader__.load({ id: "iterate-plugin", factory: (require) => {
+ var module = { exports: {} };
+ var exports = module.exports;
+@@ -1911,6 +1911,368 @@ function latestPhase(phases) {
+   }
+   return latest;
+ }
++var REPORT_LABELS = {
++  en: {
++    title: "iterate run report",
++    project: "Project",
++    goal: "Goal",
++    mode: "Mode",
++    status: "Status",
++    round: "Round",
++    updated: "Updated",
++    converged: "converged",
++    running: "running",
++    stopped: "stopped",
++    qualityGate: "Quality gate",
++    overall: "Overall",
++    verification: "Verification",
++    dimension: "Dimension",
++    qstatus: "Status",
++    score: "Score",
++    findingsCount: "Findings",
++    fixed: "Fixed",
++    convergence: "Convergence",
++    findings: "Findings",
++    severity: "Severity",
++    location: "Location",
++    summary: "Summary",
++    none: "none",
++    fixes: "Fixes",
++    file: "File",
++    delta: "\u0394",
++    result: "Result",
++    applied: "applied",
++    failed: "failed",
++    validations: "Validations",
++    command: "Command",
++    exit: "Exit",
++    allowed: "Allowed",
++    yes: "yes",
++    no: "no",
++    defenseEvents: "Defense events",
++    experienceBank: "Experience bank",
++    hits: "hits",
++    entries: "entries",
++    generatedAt: "Generated at",
++    notRecorded: "not recorded"
++  },
++  zh: {
++    title: "iterate \u8FD0\u884C\u62A5\u544A",
++    project: "\u9879\u76EE",
++    goal: "\u76EE\u6807",
++    mode: "\u6A21\u5F0F",
++    status: "\u72B6\u6001",
++    round: "\u8F6E\u6B21",
++    updated: "\u66F4\u65B0\u65F6\u95F4",
++    converged: "\u5DF2\u6536\u655B",
++    running: "\u8FD0\u884C\u4E2D",
++    stopped: "\u5DF2\u7ED3\u675F",
++    qualityGate: "\u8D28\u91CF\u95E8\u7981",
++    overall: "\u603B\u4F53",
++    verification: "\u9A8C\u8BC1",
++    dimension: "\u7EF4\u5EA6",
++    qstatus: "\u72B6\u6001",
++    score: "\u5F97\u5206",
++    findingsCount: "\u53D1\u73B0\u6570",
++    fixed: "\u5DF2\u4FEE\u590D",
++    convergence: "\u6536\u655B\u7387",
++    findings: "\u53D1\u73B0",
++    severity: "\u4E25\u91CD\u5EA6",
++    location: "\u4F4D\u7F6E",
++    summary: "\u6458\u8981",
++    none: "\u65E0",
++    fixes: "\u4FEE\u590D",
++    file: "\u6587\u4EF6",
++    delta: "\u53D8\u66F4",
++    result: "\u7ED3\u679C",
++    applied: "\u6210\u529F",
++    failed: "\u5931\u8D25",
++    validations: "\u9A8C\u8BC1",
++    command: "\u547D\u4EE4",
++    exit: "\u9000\u51FA\u7801",
++    allowed: "\u5DF2\u6388\u6743",
++    yes: "\u662F",
++    no: "\u5426",
++    defenseEvents: "\u9632\u5FA1\u4E8B\u4EF6",
++    experienceBank: "\u7ECF\u9A8C\u94F6\u884C",
++    hits: "\u547D\u4E2D",
++    entries: "\u6761\u76EE",
++    generatedAt: "\u751F\u6210\u65F6\u95F4",
++    notRecorded: "\u672A\u8BB0\u5F55"
++  }
++};
++function reportLabels(lang) {
++  return lang === "en" ? REPORT_LABELS.en : REPORT_LABELS.zh;
++}
++function mdCell(value) {
++  const s = value === null || value === void 0 ? "" : String(value);
++  return s.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
++}
++function findingSeverity(f) {
++  const s = safeGet(f, "severity");
++  return SEVERITY_ORDER.includes(String(s)) ? String(s) : "low";
++}
++function findingAcknowledged(f) {
++  return safeGet(f, "acknowledged") === true;
++}
++function sarifUri(file) {
++  const s = typeof file === "string" ? file.trim() : "";
++  if (!s) return "";
++  return s.replace(/\\/g, "/").replace(/^\.\//, "");
++}
++function sarifLevel(severity) {
++  if (severity === "critical" || severity === "high") return "error";
++  if (severity === "medium") return "warning";
++  return "note";
++}
++function buildRunReportData(manifest, extra) {
++  const t2 = normalizeTranscript(manifest);
++  const ex = extra && typeof extra === "object" ? extra : {};
++  const qg = ex.qualityGate && typeof ex.qualityGate === "object" ? (
++    /** @type {Record<string, unknown>} */
++    ex.qualityGate
++  ) : null;
++  const bank = ex.experienceBank && typeof ex.experienceBank === "object" ? (
++    /** @type {Record<string, unknown>} */
++    ex.experienceBank
++  ) : null;
++  const defense = ex.defenseEvents && typeof ex.defenseEvents === "object" ? (
++    /** @type {Record<string, unknown>} */
++    ex.defenseEvents
++  ) : null;
++  const findings = (Array.isArray(t2.findings) ? t2.findings : []).map((f) => ({
++    dimension: typeof safeGet(f, "dimension") === "string" ? String(safeGet(f, "dimension")) : "",
++    file: typeof safeGet(f, "file") === "string" ? String(safeGet(f, "file")) : "",
++    line: typeof safeGet(f, "line") === "number" ? Number(safeGet(f, "line")) : 0,
++    severity: findingSeverity(f),
++    summary: typeof safeGet(f, "summary") === "string" ? String(safeGet(f, "summary")) : "",
++    failureScenario: typeof safeGet(f, "failure_scenario") === "string" ? String(safeGet(f, "failure_scenario")) : "",
++    suggestedFix: typeof safeGet(f, "suggested_fix") === "string" ? String(safeGet(f, "suggested_fix")) : "",
++    isAtomic: safeGet(f, "is_atomic") === true,
++    acknowledged: findingAcknowledged(f)
++  })).sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity));
++  const fixes = (Array.isArray(t2.fixes) ? t2.fixes : []).map((f) => ({
++    round: typeof safeGet(f, "round") === "number" ? Number(safeGet(f, "round")) : 0,
++    file: typeof safeGet(f, "file") === "string" ? String(safeGet(f, "file")) : "",
++    summary: typeof safeGet(f, "summary") === "string" ? String(safeGet(f, "summary")) : "",
++    linesAdded: typeof safeGet(f, "linesAdded") === "number" ? Number(safeGet(f, "linesAdded")) : 0,
++    linesRemoved: typeof safeGet(f, "linesRemoved") === "number" ? Number(safeGet(f, "linesRemoved")) : 0,
++    success: safeGet(f, "success") !== false
++  }));
++  const validations = (Array.isArray(t2.validations) ? t2.validations : []).map((v) => ({
++    round: typeof safeGet(v, "round") === "number" ? Number(safeGet(v, "round")) : 0,
++    command: typeof safeGet(v, "command") === "string" ? String(safeGet(v, "command")) : "",
++    exitCode: typeof safeGet(v, "exitCode") === "number" ? Number(safeGet(v, "exitCode")) : null,
++    allowed: safeGet(v, "allowed") === true,
++    rejectReason: typeof safeGet(v, "rejectReason") === "string" ? String(safeGet(v, "rejectReason")) : ""
++  }));
++  const severityCounts = { critical: 0, high: 0, medium: 0, low: 0 };
++  for (const f of findings) severityCounts[f.severity] += 1;
++  return {
++    project: t2.project,
++    goal: t2.goal,
++    mode: t2.mode,
++    taskMode: t2.taskMode,
++    round: t2.round,
++    maxRounds: t2.maxRounds,
++    active: t2.active,
++    stoppedReason: t2.stoppedReason,
++    updatedAt: t2.updatedAt,
++    convergence: Array.isArray(t2.convergence) ? t2.convergence.slice() : [],
++    findings,
++    severityCounts,
++    fixes,
++    validations,
++    qualityGate: qg,
++    experienceBank: bank,
++    defenseEvents: defense
++  };
++}
++function reportStatus(data, labels) {
++  const reason = data.stoppedReason;
++  if (data.active === true) return labels.running;
++  if (typeof reason === "string" && reason) return `${labels.stopped} \xB7 ${reason}`;
++  return labels.stopped;
++}
++function renderRunReportMarkdown(manifest, extra, opts) {
++  const data = buildRunReportData(manifest, extra);
++  const o = opts && typeof opts === "object" ? opts : {};
++  const labels = reportLabels(o.lang === "en" ? "en" : "zh");
++  const when = typeof o.now === "string" && o.now ? o.now : (/* @__PURE__ */ new Date()).toISOString();
++  const lines = [];
++  lines.push(`# ${labels.title}`);
++  lines.push("");
++  lines.push(`- **${labels.project}**: \`${mdCell(data.project || data.notRecorded || "")}\``);
++  if (data.goal) lines.push(`- **${labels.goal}**: ${mdCell(data.goal)}`);
++  lines.push(`- **${labels.mode}**: ${mdCell(data.mode || labels.notRecorded)}${data.taskMode ? ` \xB7 task_mode: ${data.taskMode}` : ""}`);
++  const roundText = data.maxRounds > 0 ? `${data.round}/${data.maxRounds}` : String(data.round);
++  lines.push(`- **${labels.round}**: ${mdCell(roundText)} \xB7 **${labels.status}**: ${mdCell(reportStatus(data, labels))}`);
++  lines.push(`- **${labels.updated}**: ${mdCell(data.updatedAt || when)}`);
++  lines.push(`- **${labels.generatedAt}**: ${mdCell(when)}`);
++  lines.push("");
++  const qg = data.qualityGate;
++  if (qg) {
++    lines.push(`## ${labels.qualityGate}`);
++    lines.push("");
++    const status = typeof qg.overallStatus === "string" ? qg.overallStatus.toUpperCase() : "PENDING";
++    const score = typeof qg.overallScore === "number" ? qg.overallScore : 0;
++    const passed = typeof qg.passedChecks === "number" ? qg.passedChecks : 0;
++    const total = typeof qg.totalChecks === "number" ? qg.totalChecks : 0;
++    const rate = typeof qg.verificationPassRate === "number" ? qg.verificationPassRate : 0;
++    lines.push(`- **${labels.overall}**: ${mdCell(status)} (${labels.score} ${score})`);
++    lines.push(`- **${labels.verification}**: ${passed}/${total} (${rate}%)`);
++    if (typeof qg.failReason === "string" && qg.failReason) lines.push(`- ${labels.stopped}: ${mdCell(qg.failReason)}`);
++    lines.push("");
++    const dims = Array.isArray(qg.dimensions) ? qg.dimensions : [];
++    if (dims.length > 0) {
++      lines.push(`| ${labels.dimension} | ${labels.qstatus} | ${labels.score} | ${labels.findingsCount} | ${labels.fixed} | ${labels.convergence} |`);
++      lines.push("| --- | --- | --- | --- | --- | --- |");
++      for (const d of dims) {
++        const dim = safeGet(d, "dimension");
++        lines.push(`| ${mdCell(dim)} | ${mdCell(safeGet(d, "status"))} | ${mdCell(safeGet(d, "score"))} | ${mdCell(safeGet(d, "findingsCount"))} | ${mdCell(safeGet(d, "fixedCount"))} | ${mdCell(safeGet(d, "convergenceRate"))}% |`);
++      }
++      lines.push("");
++    }
++  }
++  lines.push(`## ${labels.findings} (${data.findings.length})`);
++  lines.push("");
++  if (data.findings.length === 0) {
++    lines.push(`_${labels.none}_`);
++  } else {
++    lines.push(`| ${labels.severity} | ${labels.dimension} | ${labels.location} | ${labels.summary} |`);
++    lines.push("| --- | --- | --- | --- |");
++    for (const f of data.findings) {
++      const loc = f.file ? `${f.file}${f.line > 1 ? `:${f.line}` : ""}` : "";
++      lines.push(`| ${mdCell(f.severity)} | ${mdCell(f.dimension)} | ${mdCell(loc)} | ${mdCell(f.summary)} |`);
++    }
++  }
++  lines.push("");
++  lines.push(`## ${labels.fixes} (${data.fixes.length})`);
++  lines.push("");
++  if (data.fixes.length === 0) {
++    lines.push(`_${labels.none}_`);
++  } else {
++    lines.push(`| # | ${labels.file} | ${labels.delta} | ${labels.result} | ${labels.summary} |`);
++    lines.push("| --- | --- | --- | --- | --- |");
++    for (const f of data.fixes) {
++      const delta = `+${f.linesAdded}/-${f.linesRemoved}`;
++      lines.push(`| ${mdCell(f.round)} | ${mdCell(f.file)} | ${mdCell(delta)} | ${f.success ? labels.applied : labels.failed} | ${mdCell(f.summary)} |`);
++    }
++  }
++  lines.push("");
++  if (data.validations.length > 0) {
++    lines.push(`## ${labels.validations}`);
++    lines.push("");
++    lines.push(`| # | ${labels.command} | ${labels.exit} | ${labels.allowed} |`);
++    lines.push("| --- | --- | --- | --- |");
++    for (const v of data.validations) {
++      lines.push(`| ${mdCell(v.round)} | \`${mdCell(v.command)}\` | ${v.exitCode === null ? "\u2014" : mdCell(v.exitCode)} | ${v.allowed ? labels.yes : labels.no} |`);
++    }
++    lines.push("");
++  }
++  const de = data.defenseEvents;
++  const deEvents = de && Array.isArray(de.events) ? de.events : [];
++  if (deEvents.length > 0) {
++    lines.push(`## ${labels.defenseEvents} (${deEvents.length})`);
++    lines.push("");
++    lines.push(`| ${labels.severity} | Type | ${labels.round} | ${labels.summary} |`);
++    lines.push("| --- | --- | --- | --- |");
++    for (const e of deEvents) {
++      lines.push(`| ${mdCell(safeGet(e, "severity"))} | ${mdCell(safeGet(e, "type"))} | ${mdCell(safeGet(e, "round"))} | ${mdCell(safeGet(e, "description") || safeGet(e, "outcome"))} |`);
++    }
++    lines.push("");
++  }
++  const bank = data.experienceBank;
++  const entries = bank && Array.isArray(bank.entries) ? bank.entries : [];
++  if (entries.length > 0) {
++    lines.push(`## ${labels.experienceBank} (${entries.length} ${labels.entries}, ${typeof bank.totalHits === "number" ? bank.totalHits : 0} ${labels.hits})`);
++    lines.push("");
++    for (const e of entries) {
++      const pattern = safeGet(e, "pattern");
++      const desc = safeGet(e, "description");
++      const hits = safeGet(e, "hitCount");
++      lines.push(`- **[${mdCell(safeGet(e, "id"))}]** ${mdCell(pattern)} \u2014 ${mdCell(desc)} (${labels.hits}: ${mdCell(hits)})`);
++    }
++    lines.push("");
++  }
++  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
++}
++function renderRunReportSarif(manifest, extra, opts) {
++  const data = buildRunReportData(manifest, extra);
++  const o = opts && typeof opts === "object" ? opts : {};
++  const rules = [];
++  const seenRules = /* @__PURE__ */ new Set();
++  for (const f of data.findings) {
++    const id = f.dimension || "review";
++    if (seenRules.has(id)) continue;
++    seenRules.add(id);
++    rules.push({
++      id,
++      name: id,
++      shortDescription: { text: `${id} review dimension` },
++      defaultConfiguration: { level: "warning" }
++    });
++  }
++  const results = data.findings.map((f) => {
++    const result = {
++      ruleId: f.dimension || "review",
++      level: sarifLevel(f.severity),
++      message: { text: f.summary || `${f.severity} finding` },
++      properties: {
++        severity: f.severity,
++        atomic: f.isAtomic,
++        acknowledged: f.acknowledged
++      }
++    };
++    const uri = sarifUri(f.file);
++    if (uri) {
++      result.locations = [{
++        physicalLocation: {
++          artifactLocation: { uri },
++          ...f.line > 0 ? { region: { startLine: f.line } } : {}
++        }
++      }];
++    }
++    if (f.suggestedFix) result.fixes = [{ description: { text: f.suggestedFix } }];
++    return result;
++  });
++  const failedValidations = data.validations.filter((v) => v.exitCode !== 0).length;
++  return {
++    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
++    version: "2.1.0",
++    runs: [{
++      tool: {
++        driver: {
++          name: "iterate-plugin",
++          informationUri: typeof o.informationUri === "string" && o.informationUri ? o.informationUri : "https://github.com/jingzhao-l/iterate-plugin",
++          ...typeof o.toolVersion === "string" && o.toolVersion ? { version: o.toolVersion } : {},
++          rules
++        }
++      },
++      invocations: [{
++        executionSuccessful: failedValidations === 0 && data.qualityGate?.overallStatus !== "fail",
++        ...data.updatedAt ? { startTimeUtc: data.updatedAt } : {},
++        properties: {
++          mode: data.mode,
++          taskMode: data.taskMode,
++          round: data.round,
++          maxRounds: data.maxRounds,
++          stoppedReason: data.stoppedReason,
++          qualityStatus: data.qualityGate ? data.qualityGate.overallStatus ?? null : null,
++          convergence: data.convergence,
++          findingsBySeverity: data.severityCounts
++        }
++      }],
++      results
++    }]
++  };
++}
++function runReportFilename(format, opts) {
++  const o = opts && typeof opts === "object" ? opts : {};
++  const ext = format === "sarif" ? "sarif" : "md";
++  const stamp = typeof o.now === "string" && o.now ? o.now.replace(/[:.]/g, "-") : (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
++  return `iterate-report-${stamp}.${ext}`;
++}
+ 
+ // src/client/i18n.ts
+ var LANG_STORAGE_KEY = "iterate-ui-lang";
+@@ -2075,6 +2437,10 @@ var EN = {
+   "\u5C06\u89C2\u6D4B\u53F0\u5168\u90E8\u6570\u636E\u5BFC\u51FA\u4E3A JSON\uFF08\u4F18\u5148\u4E0B\u8F7D\uFF0C\u5931\u8D25\u5219\u590D\u5236\uFF09": "Export every observatory panel as JSON (downloads first, falls back to copying)",
+   \u5DF2\u5BFC\u51FA: "Exported",
+   "\u5BFC\u51FA JSON": "Export JSON",
++  "\u5BFC\u51FA\u62A5\u544A": "Export report",
++  "\u5BFC\u51FA\u53EF\u7C98\u8D34\u8FDB PR \u7684 Markdown \u8FD0\u884C\u62A5\u544A\uFF08\u4F18\u5148\u4E0B\u8F7D\uFF0C\u5931\u8D25\u5219\u590D\u5236\uFF09": "Export a PR-pasteable Markdown run report (download first, copy on failure)",
++  "\u5BFC\u51FA SARIF": "Export SARIF",
++  "\u5BFC\u51FA SARIF 2.1.0\uFF08\u4F9B CI / GitHub Code Scanning \u6D88\u8D39\uFF09": "Export SARIF 2.1.0 for CI / GitHub Code Scanning",
+   "\u89C2\u6D4B\u53F0\u9875\u7B7E\uFF08\u5FEB\u6377\u952E 1-9 / 0 / -\uFF09": "Observatory tabs (keys 1-9 / 0 / -)",
+   "{a0}\uFF08\u6309 {a1} \u5207\u6362\uFF09": "{a0} (press {a1})",
+   "{a0}\uFF08\u6309 - \u5207\u6362\uFF09": "{a0} (press -)",
+@@ -4083,6 +4449,29 @@ function ObservatoryPanel(props) {
+       flash();
+     });
+   };
++  const exportReport = (format) => {
++    if (!manifest) return;
++    const extra = { qualityGate, experienceBank, defenseEvents };
++    const content = format === "sarif" ? JSON.stringify(renderRunReportSarif(manifest, extra), null, 2) : renderRunReportMarkdown(manifest, extra, { lang: getLang() });
++    const filename = runReportFilename(format);
++    const key = `report-${format}`;
++    const flash = () => {
++      setCopiedKey(key);
++      if (copyTimer.current) clearTimeout(copyTimer.current);
++      copyTimer.current = setTimeout(() => setCopiedKey((cur) => cur === key ? null : cur), 1600);
++    };
++    if (downloadTextFile(filename, content)) {
++      flash();
++      return;
++    }
++    copyText(content).then((ok) => {
++      if (!ok) {
++        setCopyFailText(content);
++        return;
++      }
++      flash();
++    });
++  };
+   const setAllThreads = (mode) => {
+     setThreadMode(mode);
+     setExpandedThreads(/* @__PURE__ */ new Set());
+@@ -5278,6 +5667,21 @@ function ObservatoryPanel(props) {
+           onClick: exportObservatory,
+           title: t("\u5C06\u89C2\u6D4B\u53F0\u5168\u90E8\u6570\u636E\u5BFC\u51FA\u4E3A JSON\uFF08\u4F18\u5148\u4E0B\u8F7D\uFF0C\u5931\u8D25\u5219\u590D\u5236\uFF09")
+         }, copiedKey === "export" ? t("\u5DF2\u5BFC\u51FA") : t("\u5BFC\u51FA JSON")),
++        // v3.9: portable report export — Markdown for a PR body, SARIF for
++        // CI / GitHub Code Scanning. Rendered from the same data model as
++        // the `iterate_report` tool.
++        React.createElement("button", {
++          className: "iterate-btn",
++          "data-copied": copiedKey === "report-markdown" ? "" : void 0,
++          onClick: () => exportReport("markdown"),
++          title: t("\u5BFC\u51FA\u53EF\u7C98\u8D34\u8FDB PR \u7684 Markdown \u8FD0\u884C\u62A5\u544A\uFF08\u4F18\u5148\u4E0B\u8F7D\uFF0C\u5931\u8D25\u5219\u590D\u5236\uFF09")
++        }, copiedKey === "report-markdown" ? t("\u5DF2\u5BFC\u51FA") : t("\u5BFC\u51FA\u62A5\u544A")),
++        React.createElement("button", {
++          className: "iterate-btn",
++          "data-copied": copiedKey === "report-sarif" ? "" : void 0,
++          onClick: () => exportReport("sarif"),
++          title: t("\u5BFC\u51FA SARIF 2.1.0\uFF08\u4F9B CI / GitHub Code Scanning \u6D88\u8D39\uFF09")
++        }, copiedKey === "report-sarif" ? t("\u5DF2\u5BFC\u51FA") : t("\u5BFC\u51FA SARIF")),
+         // Gap #4: `.iterate/` artifacts are unreachable from the browser;
+         // this copies the one instruction that makes the model echo them
+         // into the session stream (which is what every panel scans).
+diff --git a/harness/iterate-plugin/lib/parse.js b/harness/iterate-plugin/lib/parse.js
+index f9608174..56c15077 100644
+--- a/harness/iterate-plugin/lib/parse.js
++++ b/harness/iterate-plugin/lib/parse.js
+@@ -2899,4 +2899,462 @@ export function latestPhase(phases) {
+     if (typeof p === 'string' && p.trim()) latest = p.trim()
+   }
+   return latest
+-}
+\ No newline at end of file
++}
++// ─── Runtime report export (Markdown / SARIF) ───────────────────────────────
++
++/**
++ * Report formats the observatory export buttons and the `iterate_report` tool
++ * both render from the SAME normalized data (see {@link buildRunReportData}).
++ */
++export const REPORT_FORMATS = ['markdown', 'sarif']
++
++/** Human labels for the report, keyed by language. Kept tiny + flat. */
++const REPORT_LABELS = {
++  en: {
++    title: 'iterate run report',
++    project: 'Project',
++    goal: 'Goal',
++    mode: 'Mode',
++    status: 'Status',
++    round: 'Round',
++    updated: 'Updated',
++    converged: 'converged',
++    running: 'running',
++    stopped: 'stopped',
++    qualityGate: 'Quality gate',
++    overall: 'Overall',
++    verification: 'Verification',
++    dimension: 'Dimension',
++    qstatus: 'Status',
++    score: 'Score',
++    findingsCount: 'Findings',
++    fixed: 'Fixed',
++    convergence: 'Convergence',
++    findings: 'Findings',
++    severity: 'Severity',
++    location: 'Location',
++    summary: 'Summary',
++    none: 'none',
++    fixes: 'Fixes',
++    file: 'File',
++    delta: 'Δ',
++    result: 'Result',
++    applied: 'applied',
++    failed: 'failed',
++    validations: 'Validations',
++    command: 'Command',
++    exit: 'Exit',
++    allowed: 'Allowed',
++    yes: 'yes',
++    no: 'no',
++    defenseEvents: 'Defense events',
++    experienceBank: 'Experience bank',
++    hits: 'hits',
++    entries: 'entries',
++    generatedAt: 'Generated at',
++    notRecorded: 'not recorded',
++  },
++  zh: {
++    title: 'iterate 运行报告',
++    project: '项目',
++    goal: '目标',
++    mode: '模式',
++    status: '状态',
++    round: '轮次',
++    updated: '更新时间',
++    converged: '已收敛',
++    running: '运行中',
++    stopped: '已结束',
++    qualityGate: '质量门禁',
++    overall: '总体',
++    verification: '验证',
++    dimension: '维度',
++    qstatus: '状态',
++    score: '得分',
++    findingsCount: '发现数',
++    fixed: '已修复',
++    convergence: '收敛率',
++    findings: '发现',
++    severity: '严重度',
++    location: '位置',
++    summary: '摘要',
++    none: '无',
++    fixes: '修复',
++    file: '文件',
++    delta: '变更',
++    result: '结果',
++    applied: '成功',
++    failed: '失败',
++    validations: '验证',
++    command: '命令',
++    exit: '退出码',
++    allowed: '已授权',
++    yes: '是',
++    no: '否',
++    defenseEvents: '防御事件',
++    experienceBank: '经验银行',
++    hits: '命中',
++    entries: '条目',
++    generatedAt: '生成时间',
++    notRecorded: '未记录',
++  },
++}
++
++function reportLabels(lang) {
++  return lang === 'en' ? REPORT_LABELS.en : REPORT_LABELS.zh
++}
++
++/** Escape a value for a Markdown table cell (or inline text). */
++function mdCell(value) {
++  const s = value === null || value === undefined ? '' : String(value)
++  return s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim()
++}
++
++/** Severity of a finding, defaulting to the least-severe bucket. */
++function findingSeverity(f) {
++  const s = safeGet(f, 'severity')
++  return SEVERITY_ORDER.includes(String(s)) ? String(s) : 'low'
++}
++
++/** Whether a finding was acknowledged (filtered as known-intentional). */
++function findingAcknowledged(f) {
++  return safeGet(f, 'acknowledged') === true
++}
++
++/** Repo-relative POSIX uri for SARIF artifact locations. */
++function sarifUri(file) {
++  const s = typeof file === 'string' ? file.trim() : ''
++  if (!s) return ''
++  return s.replace(/\\/g, '/').replace(/^\.\//, '')
++}
++
++/** SARIF result level for an iterate severity. */
++export function sarifLevel(severity) {
++  if (severity === 'critical' || severity === 'high') return 'error'
++  if (severity === 'medium') return 'warning'
++  return 'note'
++}
++
++/**
++ * Normalize a manifest (+ the pulled disk artifacts) into ONE shape that both
++ * the Markdown and SARIF renderers consume. Pure; tolerates junk at every
++ * field so a hand-edited manifest can never crash an export.
++ *
++ * @param {unknown} manifest transcript manifest (raw or normalized)
++ * @param {Record<string, unknown>} [extra] {qualityGate, experienceBank, defenseEvents}
++ * @returns {object}
++ */
++export function buildRunReportData(manifest, extra) {
++  const t = normalizeTranscript(manifest)
++  const ex = extra && typeof extra === 'object' ? extra : {}
++  const qg = ex.qualityGate && typeof ex.qualityGate === 'object'
++    ? /** @type {Record<string, unknown>} */ (ex.qualityGate)
++    : null
++  const bank = ex.experienceBank && typeof ex.experienceBank === 'object'
++    ? /** @type {Record<string, unknown>} */ (ex.experienceBank)
++    : null
++  const defense = ex.defenseEvents && typeof ex.defenseEvents === 'object'
++    ? /** @type {Record<string, unknown>} */ (ex.defenseEvents)
++    : null
++
++  const findings = (Array.isArray(t.findings) ? t.findings : []).map((f) => ({
++    dimension: typeof safeGet(f, 'dimension') === 'string' ? String(safeGet(f, 'dimension')) : '',
++    file: typeof safeGet(f, 'file') === 'string' ? String(safeGet(f, 'file')) : '',
++    line: typeof safeGet(f, 'line') === 'number' ? Number(safeGet(f, 'line')) : 0,
++    severity: findingSeverity(f),
++    summary: typeof safeGet(f, 'summary') === 'string' ? String(safeGet(f, 'summary')) : '',
++    failureScenario: typeof safeGet(f, 'failure_scenario') === 'string' ? String(safeGet(f, 'failure_scenario')) : '',
++    suggestedFix: typeof safeGet(f, 'suggested_fix') === 'string' ? String(safeGet(f, 'suggested_fix')) : '',
++    isAtomic: safeGet(f, 'is_atomic') === true,
++    acknowledged: findingAcknowledged(f),
++  })).sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity))
++
++  const fixes = (Array.isArray(t.fixes) ? t.fixes : []).map((f) => ({
++    round: typeof safeGet(f, 'round') === 'number' ? Number(safeGet(f, 'round')) : 0,
++    file: typeof safeGet(f, 'file') === 'string' ? String(safeGet(f, 'file')) : '',
++    summary: typeof safeGet(f, 'summary') === 'string' ? String(safeGet(f, 'summary')) : '',
++    linesAdded: typeof safeGet(f, 'linesAdded') === 'number' ? Number(safeGet(f, 'linesAdded')) : 0,
++    linesRemoved: typeof safeGet(f, 'linesRemoved') === 'number' ? Number(safeGet(f, 'linesRemoved')) : 0,
++    success: safeGet(f, 'success') !== false,
++  }))
++
++  const validations = (Array.isArray(t.validations) ? t.validations : []).map((v) => ({
++    round: typeof safeGet(v, 'round') === 'number' ? Number(safeGet(v, 'round')) : 0,
++    command: typeof safeGet(v, 'command') === 'string' ? String(safeGet(v, 'command')) : '',
++    exitCode: typeof safeGet(v, 'exitCode') === 'number' ? Number(safeGet(v, 'exitCode')) : null,
++    allowed: safeGet(v, 'allowed') === true,
++    rejectReason: typeof safeGet(v, 'rejectReason') === 'string' ? String(safeGet(v, 'rejectReason')) : '',
++  }))
++
++  const severityCounts = { critical: 0, high: 0, medium: 0, low: 0 }
++  for (const f of findings) severityCounts[f.severity] += 1
++
++  return {
++    project: t.project,
++    goal: t.goal,
++    mode: t.mode,
++    taskMode: t.taskMode,
++    round: t.round,
++    maxRounds: t.maxRounds,
++    active: t.active,
++    stoppedReason: t.stoppedReason,
++    updatedAt: t.updatedAt,
++    convergence: Array.isArray(t.convergence) ? t.convergence.slice() : [],
++    findings,
++    severityCounts,
++    fixes,
++    validations,
++    qualityGate: qg,
++    experienceBank: bank,
++    defenseEvents: defense,
++  }
++}
++
++/** One-line human status for the report header. */
++function reportStatus(data, labels) {
++  const reason = data.stoppedReason
++  if (data.active === true) return labels.running
++  if (typeof reason === 'string' && reason) return `${labels.stopped} · ${reason}`
++  return labels.stopped
++}
++
++/**
++ * Render a PR-pasteable Markdown run report.
++ *
++ * @param {unknown} manifest
++ * @param {Record<string, unknown>} [extra]
++ * @param {{lang?: 'zh'|'en', now?: string}} [opts]
++ * @returns {string}
++ */
++export function renderRunReportMarkdown(manifest, extra, opts) {
++  const data = buildRunReportData(manifest, extra)
++  const o = opts && typeof opts === 'object' ? opts : {}
++  const labels = reportLabels(o.lang === 'en' ? 'en' : 'zh')
++  const when = typeof o.now === 'string' && o.now ? o.now : new Date().toISOString()
++  const lines = []
++
++  lines.push(`# ${labels.title}`)
++  lines.push('')
++  lines.push(`- **${labels.project}**: \`${mdCell(data.project || data.notRecorded || '')}\``)
++  if (data.goal) lines.push(`- **${labels.goal}**: ${mdCell(data.goal)}`)
++  lines.push(`- **${labels.mode}**: ${mdCell(data.mode || (labels.notRecorded))}${data.taskMode ? ` · task_mode: ${data.taskMode}` : ''}`)
++  const roundText = data.maxRounds > 0 ? `${data.round}/${data.maxRounds}` : String(data.round)
++  lines.push(`- **${labels.round}**: ${mdCell(roundText)} · **${labels.status}**: ${mdCell(reportStatus(data, labels))}`)
++  lines.push(`- **${labels.updated}**: ${mdCell(data.updatedAt || when)}`)
++  lines.push(`- **${labels.generatedAt}**: ${mdCell(when)}`)
++  lines.push('')
++
++  // ── Quality gate ──
++  const qg = data.qualityGate
++  if (qg) {
++    lines.push(`## ${labels.qualityGate}`)
++    lines.push('')
++    const status = typeof qg.overallStatus === 'string' ? qg.overallStatus.toUpperCase() : 'PENDING'
++    const score = typeof qg.overallScore === 'number' ? qg.overallScore : 0
++    const passed = typeof qg.passedChecks === 'number' ? qg.passedChecks : 0
++    const total = typeof qg.totalChecks === 'number' ? qg.totalChecks : 0
++    const rate = typeof qg.verificationPassRate === 'number' ? qg.verificationPassRate : 0
++    lines.push(`- **${labels.overall}**: ${mdCell(status)} (${labels.score} ${score})`)
++    lines.push(`- **${labels.verification}**: ${passed}/${total} (${rate}%)`)
++    if (typeof qg.failReason === 'string' && qg.failReason) lines.push(`- ${labels.stopped}: ${mdCell(qg.failReason)}`)
++    lines.push('')
++    const dims = Array.isArray(qg.dimensions) ? qg.dimensions : []
++    if (dims.length > 0) {
++      lines.push(`| ${labels.dimension} | ${labels.qstatus} | ${labels.score} | ${labels.findingsCount} | ${labels.fixed} | ${labels.convergence} |`)
++      lines.push('| --- | --- | --- | --- | --- | --- |')
++      for (const d of dims) {
++        const dim = safeGet(d, 'dimension')
++        lines.push(`| ${mdCell(dim)} | ${mdCell(safeGet(d, 'status'))} | ${mdCell(safeGet(d, 'score'))} | ${mdCell(safeGet(d, 'findingsCount'))} | ${mdCell(safeGet(d, 'fixedCount'))} | ${mdCell(safeGet(d, 'convergenceRate'))}% |`)
++      }
++      lines.push('')
++    }
++  }
++
++  // ── Findings ──
++  lines.push(`## ${labels.findings} (${data.findings.length})`)
++  lines.push('')
++  if (data.findings.length === 0) {
++    lines.push(`_${labels.none}_`)
++  } else {
++    lines.push(`| ${labels.severity} | ${labels.dimension} | ${labels.location} | ${labels.summary} |`)
++    lines.push('| --- | --- | --- | --- |')
++    for (const f of data.findings) {
++      const loc = f.file ? `${f.file}${f.line > 1 ? `:${f.line}` : ''}` : ''
++      lines.push(`| ${mdCell(f.severity)} | ${mdCell(f.dimension)} | ${mdCell(loc)} | ${mdCell(f.summary)} |`)
++    }
++  }
++  lines.push('')
++
++  // ── Fixes ──
++  lines.push(`## ${labels.fixes} (${data.fixes.length})`)
++  lines.push('')
++  if (data.fixes.length === 0) {
++    lines.push(`_${labels.none}_`)
++  } else {
++    lines.push(`| # | ${labels.file} | ${labels.delta} | ${labels.result} | ${labels.summary} |`)
++    lines.push('| --- | --- | --- | --- | --- |')
++    for (const f of data.fixes) {
++      const delta = `+${f.linesAdded}/-${f.linesRemoved}`
++      lines.push(`| ${mdCell(f.round)} | ${mdCell(f.file)} | ${mdCell(delta)} | ${f.success ? labels.applied : labels.failed} | ${mdCell(f.summary)} |`)
++    }
++  }
++  lines.push('')
++
++  // ── Validations ──
++  if (data.validations.length > 0) {
++    lines.push(`## ${labels.validations}`)
++    lines.push('')
++    lines.push(`| # | ${labels.command} | ${labels.exit} | ${labels.allowed} |`)
++    lines.push('| --- | --- | --- | --- |')
++    for (const v of data.validations) {
++      lines.push(`| ${mdCell(v.round)} | \`${mdCell(v.command)}\` | ${v.exitCode === null ? '—' : mdCell(v.exitCode)} | ${v.allowed ? labels.yes : labels.no} |`)
++    }
++    lines.push('')
++  }
++
++  // ── Defense events ──
++  const de = data.defenseEvents
++  const deEvents = de && Array.isArray(de.events) ? de.events : []
++  if (deEvents.length > 0) {
++    lines.push(`## ${labels.defenseEvents} (${deEvents.length})`)
++    lines.push('')
++    lines.push(`| ${labels.severity} | Type | ${labels.round} | ${labels.summary} |`)
++    lines.push('| --- | --- | --- | --- |')
++    for (const e of deEvents) {
++      lines.push(`| ${mdCell(safeGet(e, 'severity'))} | ${mdCell(safeGet(e, 'type'))} | ${mdCell(safeGet(e, 'round'))} | ${mdCell(safeGet(e, 'description') || safeGet(e, 'outcome'))} |`)
++    }
++    lines.push('')
++  }
++
++  // ── Experience bank ──
++  const bank = data.experienceBank
++  const entries = bank && Array.isArray(bank.entries) ? bank.entries : []
++  if (entries.length > 0) {
++    lines.push(`## ${labels.experienceBank} (${entries.length} ${labels.entries}, ${typeof bank.totalHits === 'number' ? bank.totalHits : 0} ${labels.hits})`)
++    lines.push('')
++    for (const e of entries) {
++      const pattern = safeGet(e, 'pattern')
++      const desc = safeGet(e, 'description')
++      const hits = safeGet(e, 'hitCount')
++      lines.push(`- **[${mdCell(safeGet(e, 'id'))}]** ${mdCell(pattern)} — ${mdCell(desc)} (${labels.hits}: ${mdCell(hits)})`)
++    }
++    lines.push('')
++  }
++
++  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n'
++}
++
++/**
++ * Render a SARIF 2.1.0 document from the same normalized data, so CI / GitHub
++ * Code Scanning can consume iterate findings as code-scanning results.
++ *
++ * @param {unknown} manifest
++ * @param {Record<string, unknown>} [extra]
++ * @param {{toolVersion?: string, informationUri?: string}} [opts]
++ * @returns {object} a SARIF log
++ */
++export function renderRunReportSarif(manifest, extra, opts) {
++  const data = buildRunReportData(manifest, extra)
++  const o = opts && typeof opts === 'object' ? opts : {}
++  const rules = []
++  const seenRules = new Set()
++  for (const f of data.findings) {
++    const id = f.dimension || 'review'
++    if (seenRules.has(id)) continue
++    seenRules.add(id)
++    rules.push({
++      id,
++      name: id,
++      shortDescription: { text: `${id} review dimension` },
++      defaultConfiguration: { level: 'warning' },
++    })
++  }
++  const results = data.findings.map((f) => {
++    const result = {
++      ruleId: f.dimension || 'review',
++      level: sarifLevel(f.severity),
++      message: { text: f.summary || `${f.severity} finding` },
++      properties: {
++        severity: f.severity,
++        atomic: f.isAtomic,
++        acknowledged: f.acknowledged,
++      },
++    }
++    const uri = sarifUri(f.file)
++    if (uri) {
++      result.locations = [{
++        physicalLocation: {
++          artifactLocation: { uri },
++          ...(f.line > 0 ? { region: { startLine: f.line } } : {}),
++        },
++      }]
++    }
++    if (f.suggestedFix) result.fixes = [{ description: { text: f.suggestedFix } }]
++    return result
++  })
++  const failedValidations = data.validations.filter((v) => v.exitCode !== 0).length
++  return {
++    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
++    version: '2.1.0',
++    runs: [{
++      tool: {
++        driver: {
++          name: 'iterate-plugin',
++          informationUri: typeof o.informationUri === 'string' && o.informationUri
++            ? o.informationUri
++            : 'https://github.com/jingzhao-l/iterate-plugin',
++          ...(typeof o.toolVersion === 'string' && o.toolVersion ? { version: o.toolVersion } : {}),
++          rules,
++        },
++      },
++      invocations: [{
++        executionSuccessful: failedValidations === 0 && data.qualityGate?.overallStatus !== 'fail',
++        ...(data.updatedAt ? { startTimeUtc: data.updatedAt } : {}),
++        properties: {
++          mode: data.mode,
++          taskMode: data.taskMode,
++          round: data.round,
++          maxRounds: data.maxRounds,
++          stoppedReason: data.stoppedReason,
++          qualityStatus: data.qualityGate ? data.qualityGate.overallStatus ?? null : null,
++          convergence: data.convergence,
++          findingsBySeverity: data.severityCounts,
++        },
++      }],
++      results,
++    }],
++  }
++}
++
++/**
++ * Render a report in the requested format. `markdown` returns a string;
++ * `sarif` returns a SARIF log object (the caller JSON-stringifies it).
++ * Unknown formats fall back to Markdown.
++ *
++ * @param {'markdown'|'sarif'} format
++ * @param {unknown} manifest
++ * @param {Record<string, unknown>} [extra]
++ * @param {object} [opts]
++ * @returns {string | object}
++ */
++export function renderRunReport(format, manifest, extra, opts) {
++  if (format === 'sarif') return renderRunReportSarif(manifest, extra, opts)
++  return renderRunReportMarkdown(manifest, extra, opts)
++}
++
++/**
++ * Deterministic download filename for a report, e.g.
++ * `iterate-report-3.9.0.md`. The timestamp keeps successive exports distinct.
++ *
++ * @param {'markdown'|'sarif'} format
++ * @param {object} [opts]
++ * @returns {string}
++ */
++export function runReportFilename(format, opts) {
++  const o = opts && typeof opts === 'object' ? opts : {}
++  const ext = format === 'sarif' ? 'sarif' : 'md'
++  const stamp = typeof o.now === 'string' && o.now
++    ? o.now.replace(/[:.]/g, '-')
++    : new Date().toISOString().replace(/[:.]/g, '-')
++  return `iterate-report-${stamp}.${ext}`
++}
+diff --git a/harness/iterate-plugin/package-lock.json b/harness/iterate-plugin/package-lock.json
+index fa9682a9..8199b4e8 100644
+--- a/harness/iterate-plugin/package-lock.json
++++ b/harness/iterate-plugin/package-lock.json
+@@ -12,12 +12,12 @@
+         "js-yaml": "4.3.2"
+       },
+       "devDependencies": {
+-        "@deepseek-ai/cordis": "4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-agent": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-jobs": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-tools": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.1-alpha.4",
++        "@deepseek-ai/cordis": "4.0.5",
++        "@deepseek-ai/dsh-agent": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-jobs": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-session": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-tools": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-util-values": "0.2.1-rc.2",
+         "@types/js-yaml": "4.0.9",
+         "@types/node": "22.15.0",
+         "@types/react": "19.2.2",
+@@ -34,13 +34,17 @@
+       },
+       "peerDependencies": {
+         "@deepseek-ai/cordis": "^4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-tools": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4"
++        "@deepseek-ai/dsh-session": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2",
++        "@deepseek-ai/dsh-tools": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2",
++        "@deepseek-ai/dsh-util-values": "0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2"
+       },
+       "peerDependenciesMeta": {
+         "@deepseek-ai/cordis": {
+           "optional": true
+         },
++        "@deepseek-ai/dsh-session": {
++          "optional": true
++        },
+         "@deepseek-ai/dsh-tools": {
+           "optional": true
+         },
+@@ -179,21 +183,21 @@
+       }
+     },
+     "node_modules/@deepseek-ai/cordis": {
+-      "version": "4.0.5-alpha.2",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/cordis/-/cordis-4.0.5-alpha.2.tgz",
+-      "integrity": "sha512-rd5Qp6PNrMk+0saWVMLUaVv08s/WBwf2TXM84ST6tppFqlHS0Yl9l/NwPrA4oVOuS/1BKCYOGlZ6zJRj+JG6IQ==",
++      "version": "4.0.5",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/cordis/-/cordis-4.0.5.tgz",
++      "integrity": "sha512-Sktq5axy0owk9PdnivBRNOJjHEVEibCt0+TDDZcv0+UH2KS1M910fX4kn5y45YFsrpZIi1mJf/1s5VzywMUnyg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/cosmokit": "~1.8.6-alpha.2",
++        "@deepseek-ai/cosmokit": "~1.8.6",
+         "@standard-schema/spec": "^1.1.0"
+       },
+       "bin": {
+         "cordis": "bin.js"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis-plugin-include": "~1.0.10-alpha.2",
+-        "@deepseek-ai/cordis-plugin-loader": "~1.0.6-alpha.2"
++        "@deepseek-ai/cordis-plugin-include": "~1.0.10",
++        "@deepseek-ai/cordis-plugin-loader": "~1.0.6"
+       },
+       "peerDependenciesMeta": {
+         "@deepseek-ai/cordis-plugin-include": {
+@@ -205,28 +209,28 @@
+       }
+     },
+     "node_modules/@deepseek-ai/cosmokit": {
+-      "version": "1.8.6-alpha.2",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/cosmokit/-/cosmokit-1.8.6-alpha.2.tgz",
+-      "integrity": "sha512-FcxdMUal80CeFURh3lPYsw9TPDMVSGpovWnA3JtTGrBG15XFli4k38z1Egso1lgvifKpIW4Hx42X6UTelLEOAA==",
++      "version": "1.8.6",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/cosmokit/-/cosmokit-1.8.6.tgz",
++      "integrity": "sha512-ZSD/fN52L498LBIOYwjIOlaLv5veY6ZEwI2yzvZUKQtctn0QAPqu8tKdJ+OF5+Tv6NBq1U+wJWH+QI6OGy5EvQ==",
+       "dev": true,
+       "license": "MIT"
+     },
+     "node_modules/@deepseek-ai/dsh-agent": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-agent/-/dsh-agent-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-QIL78OhM5csPWkrdGfhUJQr3zdyUd/DZyM4euwUnkMS0BA5Hp21hCWg7N69HY73bqvV20oyU10g5huPtqJHSyQ==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-agent/-/dsh-agent-0.2.1-rc.2.tgz",
++      "integrity": "sha512-e96Tnq8g/RNCDDUW7kAypY/4cho5QxjLHMhk86BGGIEu9b31XEkSFqwqQIwtYXQez3cDR5z7LZpAM8Uqx9Y8KA==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-llm": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-scope": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-session-projection": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-system-prompt": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-typert-protocol": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-workspace": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-scope": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-session": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-session-projection": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-system-prompt": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-typert-protocol": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-util-values": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-workspace": "0.2.1-rc.2"
+       },
+       "peerDependenciesMeta": {
+         "@deepseek-ai/dsh-workspace": {
+@@ -235,41 +239,41 @@
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-brand": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-brand/-/dsh-brand-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-SlrYMisnHPNREhc9jsohRylcZmpQPuzcul7DxUCJNjK08fDUUuzcyrQI7uDjvbw1n34IwYHNNV6o4mrhIIForQ==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-brand/-/dsh-brand-0.2.1-rc.2.tgz",
++      "integrity": "sha512-T2kcygikRS8rv8cKjgho2x381EgGprv5yQmvHl4/iYbuHE19OW+SLGtHWbV27PGdSHz5U8CJxasYzFosKW4e2A==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2"
++        "@deepseek-ai/cordis": "~4.0.5"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-fs": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-fs/-/dsh-fs-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-K5TK7QxC3fRM8s1Uvfy1O3C4kaybSXOLGFMSb9WLwfTe1QGsq7JZN0v8jmiv3VFA0cFUkTPybz/PokyDtRWvRg==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-fs/-/dsh-fs-0.2.1-rc.2.tgz",
++      "integrity": "sha512-Z6d2ZKsAiJc0FaiES8wC66vuUQMGohl9tCc2p3bAsPFYkJ0+L2zTViQ9Y5BArtRe9Br8qhNjNgLlN0jb/uwv1g==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-brand": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-llm": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-sandbox": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-brand": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-sandbox": "0.2.1-rc.2"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-jobs": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-jobs/-/dsh-jobs-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-TzfMFR18R3YBDzHsIt7+vyTWvNexeTvtfvPDofTHCpwnZ693n0Erg1wnR5fvT65HGjQGe1bw2sDN0nAtS+GNDw==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-jobs/-/dsh-jobs-0.2.1-rc.2.tgz",
++      "integrity": "sha512-DGNhKNM/z0ZvqPYn2FkwCd0lhCQ+SSMUGeHIOirgZmHDp0izNoqSRMb1LKxs25LkB75IItN/D8Pg+3hNDXrl+w==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-agent": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-brand": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-workspace": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-agent": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-brand": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-session": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-workspace": "0.2.1-rc.2"
+       },
+       "peerDependenciesMeta": {
+         "@deepseek-ai/dsh-workspace": {
+@@ -278,103 +282,103 @@
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-llm": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-llm/-/dsh-llm-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-rjAT6x0iNUNLgCC3pCNaQxrtQxlcMAAdCh8x27C4PiGCXMaa7kNge8HnjPC3iaZoopSrr5XRBLcyIFmg46Cc+A==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-llm/-/dsh-llm-0.2.1-rc.2.tgz",
++      "integrity": "sha512-3xfoMDHEpUJGcH2Lu+lNXUJYRBclYfBkdCG9Au02VzIjYAm9BrFmc/MNuaVTg0vwgvPpTsd6Fx1IeGtfmQFvlg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-brand": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-timeout": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-typert-protocol": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-util-crypto": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.1-alpha.4",
+-        "@deepseek-ai/schemastery": "~3.18.5-alpha.2",
++        "@deepseek-ai/dsh-brand": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-timeout": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-typert-protocol": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-util-crypto": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-util-values": "0.2.1-rc.2",
++        "@deepseek-ai/schemastery": "~3.18.5",
+         "zod": "4.4.3"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2"
++        "@deepseek-ai/cordis": "~4.0.5"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-ptc-runtime": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-ptc-runtime/-/dsh-ptc-runtime-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-r+4GYR1UYbr0zyuu9tOO+iJuQvxYjtCJyTHr6YR9UZNJrfbwkrSeqlRIbR1cw5NaIh7dplZK1+a90FHURkrgWA==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-ptc-runtime/-/dsh-ptc-runtime-0.2.1-rc.2.tgz",
++      "integrity": "sha512-e81rbNwp3YNIpzIbkFI4NsWQzTD3uAP8zXU16diL9wLmITUWjMS+kvrWEXtrkWAWp5cnK2Pgn4xCbqVZ6n4I8w==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-sandbox": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-sandbox": "0.2.1-rc.2"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-sandbox": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-sandbox/-/dsh-sandbox-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-PRCb2xDAvX609LagauDjLvYFmzYLBO3QYAYXcc7btfiqOdgfeDb7FgstzKjdbz2o31iVdvKUdDK1iFzXjVg6eg==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-sandbox/-/dsh-sandbox-0.2.1-rc.2.tgz",
++      "integrity": "sha512-nnxNIkgi4A4tkPrTV8sbVMse3c32OT0U+mwYhLqDz/+cIm5tUGufQD+Ax0zqVeClyzXsxZo0/pVtcqDJrsp+7w==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+       "dependencies": {
+-        "@deepseek-ai/dsh-util-values": "0.2.1-alpha.4"
++        "@deepseek-ai/dsh-util-values": "0.2.1-rc.2"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-llm": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-session": "0.2.1-rc.2"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-sandbox-policy": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-sandbox-policy/-/dsh-sandbox-policy-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-xEfAiquD87cg1aOzdPtFoB82e0P4hzWkVEimwRk1s85ESb8YiV+DRzWLrIGprfi9fKhsxSFFIFnCKgzOKjURuA==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-sandbox-policy/-/dsh-sandbox-policy-0.2.1-rc.2.tgz",
++      "integrity": "sha512-fBb8zQ13CLKM60ynl3EHvFmO8F0GARofQYf7CXUkqJEuBcjxXUG14rzDKRS/PhE8oJ023lEvd5HJjE6qUjslhw==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+       "dependencies": {
+-        "@deepseek-ai/schemastery": "~3.18.5-alpha.2",
++        "@deepseek-ai/schemastery": "~3.18.5",
+         "zod": "4.4.3"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-agent": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-sandbox": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-session-projection": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-system-prompt": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-agent": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-sandbox": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-session": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-session-projection": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-system-prompt": "0.2.1-rc.2"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-scope": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-scope/-/dsh-scope-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-oo1AraYsu5D3oYGdKim43HGg0Hf6NbYLmV5LZO8jiDnaXiE+xfNDqI8ARwq049lODJMxP0ONX2hTo5DTG5zjuQ==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-scope/-/dsh-scope-0.2.1-rc.2.tgz",
++      "integrity": "sha512-CVGPI4lzmUy7O3zg8X1LavUSmD3JKFkUdykfHN7VkyWXG5oAXSvig9s5PLnIb+sxRItmSpiqPXGnT/48X1T1qg==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2"
++        "@deepseek-ai/cordis": "~4.0.5"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-session": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session/-/dsh-session-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-YMdG+ZdvM+jXFDkfzO+ksCn6YpUFuoN4YuMEIcbSqLnwNo0Q7ba0GJWJEH7oP5v0sCwGtMKQySKSgqBjkUyw+w==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session/-/dsh-session-0.2.1-rc.2.tgz",
++      "integrity": "sha512-WDA4lIrXtG5nf1dn2wrA4UzEr7D6e8T3AdPpVSZ7eY4N4ICMDZ0RYuD4GkM+iSb7WkLojdO8ljr0etiIMEbqJg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-brand": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-llm": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.1-alpha.4"
++        "@deepseek-ai/dsh-brand": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-util-values": "0.2.1-rc.2"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-scope": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-scope": "0.2.1-rc.2"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-session-projection": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session-projection/-/dsh-session-projection-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-+Tm9xJd7ETbcLlolf9wx+Nm2z1O0SFqXermWU3GZ7ffQqo+tRKQ2oEa6NhSS5Mw1wVkY0xuxye5RRnVk3gbb4g==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session-projection/-/dsh-session-projection-0.2.1-rc.2.tgz",
++      "integrity": "sha512-GBGgIAaC+Cw1rV7tpyGy9aaENUOkQCosP+LJHcmzqPWg64Ufts36mDEU3f0lC/nyGb0z66Ov+RbyaLLsCnZMwA==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+@@ -382,144 +386,144 @@
+         "zod": "4.4.3"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-session": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-session": "0.2.1-rc.2"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-system-prompt": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-system-prompt/-/dsh-system-prompt-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-oHk8b0F2ecwrcN58ZtkMkR8FIRTULNSMTkHB1KbOz1LpTYuD6M01VFhWG0FvzZw01xPeuDlbO9wNmYtYi6/RsA==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-system-prompt/-/dsh-system-prompt-0.2.1-rc.2.tgz",
++      "integrity": "sha512-X1WG2FMyfZapAkcCYyTl0UO5vVqDcCsA9wECJY7eeDTLHJDsqrilQJg2DRgHQzM+2/7T01QyzFZhKd7hfALJxg==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+       "dependencies": {
+-        "@deepseek-ai/schemastery": "~3.18.5-alpha.2"
++        "@deepseek-ai/schemastery": "~3.18.5"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-llm": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-scope": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-scope": "0.2.1-rc.2"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-timeout": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-timeout/-/dsh-timeout-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-hXCp1YWwDZAaTrNNon3ypb/Z6ZgDNKi/3zdC2JLHb9gU2f7DdSexbvRs37xKfyXO8HhtXDKvp/FUCWvI6rpRlg==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-timeout/-/dsh-timeout-0.2.1-rc.2.tgz",
++      "integrity": "sha512-R75r+GkYP+ZhtIsIfn8MMuRXPkugJr0OyQ1Y+rauoTae2sdVfnE8v5zvQORRCHdh7MiOcmh10dQN70KjHh7qhQ==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2"
++        "@deepseek-ai/cordis": "~4.0.5"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-tools": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-oTurHJ91LmlirKbEMyU0K+ES8LYtfJW4MAGrLjSBSaRKrq8eERTWNJafcxlhEKNpTWeUNU7h3OHaX/rqcMmLyA==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.2.1-rc.2.tgz",
++      "integrity": "sha512-K3gET3VPbtxM66pkeRsEGrZ+bQKiBqrTbNXiIreBKu0hP+qPvlSwhiSI5MTnFp2tMFK5rpuYMZosRIdbfrbJ/g==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-brand": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.1-alpha.4",
+-        "@deepseek-ai/schemastery": "~3.18.5-alpha.2"
++        "@deepseek-ai/dsh-brand": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-util-values": "0.2.1-rc.2",
++        "@deepseek-ai/schemastery": "~3.18.5"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-agent": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-llm": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-ptc-runtime": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-sandbox": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-sandbox-policy": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-scope": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-system-prompt": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-user-approval": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-working-directory": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-agent": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-ptc-runtime": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-sandbox": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-sandbox-policy": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-scope": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-session": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-system-prompt": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-user-approval": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-working-directory": "0.2.1-rc.2"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-typert-protocol": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-typert-protocol/-/dsh-typert-protocol-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-LBNUgiwbRqhyRNPvaAca++eLAxJ1jmmFJnd3RJAa8pT+oULJgZvqPgr9jVnTfX/P5pQT0p7AMZeelTc7QpQ/OA==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-typert-protocol/-/dsh-typert-protocol-0.2.1-rc.2.tgz",
++      "integrity": "sha512-rtsHJHGE9SWX+zOgtDbPUqz3h7r+qFm3h1WASzRJxDnULqo7JaBdIiGshNTFPmetsX+r1T69CKFdTZAJmHwMug==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-brand": "0.2.1-alpha.4",
++        "@deepseek-ai/dsh-brand": "0.2.1-rc.2",
+         "zod": "^4.4.3"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2"
++        "@deepseek-ai/cordis": "~4.0.5"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-user-approval": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-user-approval/-/dsh-user-approval-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-J6bcZV3rFuQiRDuMej5S/DalSeztfVIFngoGA15M31khb0E74kfrgWUIxvS7pRwy2j1MKz89wR8BbbDzufHTRw==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-user-approval/-/dsh-user-approval-0.2.1-rc.2.tgz",
++      "integrity": "sha512-pwhw1U1IZZm5tKyPayj2APZBq5I7/I0C0ad+ohd4vKuNb6twDIltt1GEHdCNt7I19IGHLRiUY+/Q9S/8+q5K0A==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+       "dependencies": {
+-        "@deepseek-ai/schemastery": "~3.18.5-alpha.2"
++        "@deepseek-ai/schemastery": "~3.18.5"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-agent": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-brand": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-llm": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-scope": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-system-prompt": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-agent": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-brand": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-scope": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-session": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-system-prompt": "0.2.1-rc.2"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-util-crypto": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-util-crypto/-/dsh-util-crypto-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-BLMlmD3y+HhTZPGij4viPRFWx8DNdsPNMauUW5XxyE2Iq5KG9ohQ+6xULju/J2Ah9JldVr3XAku7ItDPDk8Mpg==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-util-crypto/-/dsh-util-crypto-0.2.1-rc.2.tgz",
++      "integrity": "sha512-V4SxvXL4ZbY5RYJckVtmo3qz4YsA52pYKvDF13+8hsDCEmQIv9YfmLRMA61pjK/i05pGMe3p1pPhAB6L+NOIEA==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2"
++        "@deepseek-ai/cordis": "~4.0.5"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-util-values": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-RM3gAmdyUsldAb4AIsU++KYbBY98UvHRCskcHX2bojZ6kefGd1a8P1Yl/Fo+bUWIAHZj/VoA1pnAl7r5e5456A==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.2.1-rc.2.tgz",
++      "integrity": "sha512-mgnByPadOgZtoBxbwMI184li494O6sNn66/NvdqN0RIrzAJmFGpFxpjFkQtQN/yetwWhlx7Ic17+6p7eKl8DNg==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2"
++        "@deepseek-ai/cordis": "~4.0.5"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-working-directory": {
+-      "version": "0.2.1-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-working-directory/-/dsh-working-directory-0.2.1-alpha.4.tgz",
+-      "integrity": "sha512-VtgMMlvYJ4iOPtpasI+ey6ioBekJy5MLSw3ky6lvLdLnKPmj0zobVOFhldr7KEvZFRizKYN5ktU8D85qKZG9Cg==",
++      "version": "0.2.1-rc.2",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-working-directory/-/dsh-working-directory-0.2.1-rc.2.tgz",
++      "integrity": "sha512-zhPtvAaCxa9U0WUN9OEG37zVBq7GOXXXwnDx2Jds4DFksGY5Lmpl3ZK1QMGz+F/Aye4VHt9zoISI7m4wDA8DEg==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+       "dependencies": {
+-        "@deepseek-ai/schemastery": "~3.18.5-alpha.2",
++        "@deepseek-ai/schemastery": "~3.18.5",
+         "zod": "^4.4.3"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.0.5-alpha.2",
+-        "@deepseek-ai/dsh-agent": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-fs": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-llm": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-session-projection": "0.2.1-alpha.4",
+-        "@deepseek-ai/dsh-system-prompt": "0.2.1-alpha.4"
++        "@deepseek-ai/cordis": "~4.0.5",
++        "@deepseek-ai/dsh-agent": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-fs": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-llm": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-session": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-session-projection": "0.2.1-rc.2",
++        "@deepseek-ai/dsh-system-prompt": "0.2.1-rc.2"
+       }
+     },
+     "node_modules/@deepseek-ai/schemastery": {
+-      "version": "3.18.5-alpha.2",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/schemastery/-/schemastery-3.18.5-alpha.2.tgz",
+-      "integrity": "sha512-W+2TSjdeKOEKqaii9BNpw7ev2Yf8C+J74i/BE/VBx56O7BX0zxV2zQKwRY4ADLTXD5O69iJ+/Skm91/ES7iMgw==",
++      "version": "3.18.5",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/schemastery/-/schemastery-3.18.5.tgz",
++      "integrity": "sha512-Mnobvqf9rHsZYv4g5edj5ddxS1oF1kIdSlz0DunUgnY3LWG5F26MqvH3YOOsSaodCgyzJ16OMN9O99/s5Crtdw==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/cosmokit": "~1.8.6-alpha.2",
++        "@deepseek-ai/cosmokit": "~1.8.6",
+         "@standard-schema/spec": "^1.1.0"
+       }
+     },
+diff --git a/harness/iterate-plugin/package.json b/harness/iterate-plugin/package.json
+index ffdf96df..f2dd294d 100644
+--- a/harness/iterate-plugin/package.json
++++ b/harness/iterate-plugin/package.json
+@@ -48,7 +48,10 @@
+         "0.2.1-alpha.1": "compatible",
+         "0.2.1-alpha.2": "compatible",
+         "0.2.1-alpha.3": "compatible",
+-        "0.2.1-alpha.4": "compatible"
++        "0.2.1-alpha.4": "compatible",
++        "0.2.1-alpha.5": "compatible",
++        "0.2.1-rc.1": "compatible",
++        "0.2.1-rc.2": "compatible"
+       }
+     },
+     "client": {
+@@ -89,13 +92,17 @@
+   },
+   "peerDependencies": {
+     "@deepseek-ai/cordis": "^4.0.5-alpha.2",
+-    "@deepseek-ai/dsh-tools": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4",
+-    "@deepseek-ai/dsh-util-values": "0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4"
++    "@deepseek-ai/dsh-session": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2",
++    "@deepseek-ai/dsh-tools": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2",
++    "@deepseek-ai/dsh-util-values": "0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2"
+   },
+   "peerDependenciesMeta": {
+     "@deepseek-ai/cordis": {
+       "optional": true
+     },
++    "@deepseek-ai/dsh-session": {
++      "optional": true
++    },
+     "@deepseek-ai/dsh-tools": {
+       "optional": true
+     },
+@@ -104,12 +111,12 @@
+     }
+   },
+   "devDependencies": {
+-    "@deepseek-ai/cordis": "4.0.5-alpha.2",
+-    "@deepseek-ai/dsh-agent": "0.2.1-alpha.4",
+-    "@deepseek-ai/dsh-jobs": "0.2.1-alpha.4",
+-    "@deepseek-ai/dsh-session": "0.2.1-alpha.4",
+-    "@deepseek-ai/dsh-tools": "0.2.1-alpha.4",
+-    "@deepseek-ai/dsh-util-values": "0.2.1-alpha.4",
++    "@deepseek-ai/cordis": "4.0.5",
++    "@deepseek-ai/dsh-agent": "0.2.1-rc.2",
++    "@deepseek-ai/dsh-jobs": "0.2.1-rc.2",
++    "@deepseek-ai/dsh-session": "0.2.1-rc.2",
++    "@deepseek-ai/dsh-tools": "0.2.1-rc.2",
++    "@deepseek-ai/dsh-util-values": "0.2.1-rc.2",
+     "@types/js-yaml": "4.0.9",
+     "@types/node": "22.15.0",
+     "@types/react": "19.2.2",
+diff --git a/harness/iterate-plugin/src/client/i18n.ts b/harness/iterate-plugin/src/client/i18n.ts
+index e8803f1d..d42f27df 100644
+--- a/harness/iterate-plugin/src/client/i18n.ts
++++ b/harness/iterate-plugin/src/client/i18n.ts
+@@ -253,6 +253,12 @@ export const EN: Record<string, string> = {
+     'Export every observatory panel as JSON (downloads first, falls back to copying)',
+   已导出: 'Exported',
+   '导出 JSON': 'Export JSON',
++  '导出报告': 'Export report',
++  '导出可粘贴进 PR 的 Markdown 运行报告（优先下载，失败则复制）':
++    'Export a PR-pasteable Markdown run report (download first, copy on failure)',
++  '导出 SARIF': 'Export SARIF',
++  '导出 SARIF 2.1.0（供 CI / GitHub Code Scanning 消费）':
++    'Export SARIF 2.1.0 for CI / GitHub Code Scanning',
+   '观测台页签（快捷键 1-9 / 0 / -）': 'Observatory tabs (keys 1-9 / 0 / -)',
+   '{a0}（按 {a1} 切换）': '{a0} (press {a1})',
+   '{a0}（按 - 切换）': '{a0} (press -)',
+diff --git a/harness/iterate-plugin/src/client/index.ts b/harness/iterate-plugin/src/client/index.ts
+index f6b7c40a..0e538e38 100644
+--- a/harness/iterate-plugin/src/client/index.ts
++++ b/harness/iterate-plugin/src/client/index.ts
+@@ -107,6 +107,10 @@ import {
+   scanSessionForConfigRead, // #8b: latest config echoed into the session
+   configValueByPath, // #8b: current value of the selected dotted key
+   DISK_SNAPSHOT_SOURCES, // #4/#3: read-side tools listed by the pull instruction
++  // ── v3.9: report export (shared with the `iterate_report` tool) ──
++  renderRunReportMarkdown, // Markdown run report (PR-pasteable)
++  renderRunReportSarif, // SARIF 2.1.0 log (CI / Code Scanning)
++  runReportFilename, // deterministic download filename
+ } from '../../lib/parse.js'
+ import {
+   configureLangStorage,
+@@ -2408,6 +2412,30 @@ function ObservatoryPanel(props: SlotProps) {
+     })
+   }
+ 
++  /** v3.9: export the run as a portable report — Markdown (PR-pasteable) or
++   *  SARIF 2.1.0 (CI / GitHub Code Scanning). Rendered from the SAME shared
++   *  data model as the `iterate_report` tool, so the button and the tool can
++   *  never disagree. Download-first with a copy fallback, like `exportObservatory`. */
++  const exportReport = (format: 'markdown' | 'sarif') => {
++    if (!manifest) return
++    const extra = { qualityGate, experienceBank, defenseEvents }
++    const content = format === 'sarif'
++      ? JSON.stringify(renderRunReportSarif(manifest, extra), null, 2)
++      : renderRunReportMarkdown(manifest, extra, { lang: getLang() })
++    const filename = runReportFilename(format)
++    const key = `report-${format}`
++    const flash = () => {
++      setCopiedKey(key)
++      if (copyTimer.current) clearTimeout(copyTimer.current)
++      copyTimer.current = setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1600)
++    }
++    if (downloadTextFile(filename, content)) { flash(); return }
++    copyText(content).then((ok) => {
++      if (!ok) { setCopyFailText(content); return }
++      flash()
++    })
++  }
++
+   /** Force every thread open (or closed) and drop per-thread state. */
+   const setAllThreads = (mode: 'all' | 'none') => {
+     setThreadMode(mode)
+@@ -3449,6 +3477,19 @@ function ObservatoryPanel(props: SlotProps) {
+               onClick: exportObservatory,
+               title: t('将观测台全部数据导出为 JSON（优先下载，失败则复制）'),
+             }, copiedKey === 'export' ? t('已导出') : t('导出 JSON')),
++            // v3.9: portable report export — Markdown for a PR body, SARIF for
++            // CI / GitHub Code Scanning. Rendered from the same data model as
++            // the `iterate_report` tool.
++            React.createElement('button', {
++              className: 'iterate-btn', 'data-copied': copiedKey === 'report-markdown' ? '' : undefined,
++              onClick: () => exportReport('markdown'),
++              title: t('导出可粘贴进 PR 的 Markdown 运行报告（优先下载，失败则复制）'),
++            }, copiedKey === 'report-markdown' ? t('已导出') : t('导出报告')),
++            React.createElement('button', {
++              className: 'iterate-btn', 'data-copied': copiedKey === 'report-sarif' ? '' : undefined,
++              onClick: () => exportReport('sarif'),
++              title: t('导出 SARIF 2.1.0（供 CI / GitHub Code Scanning 消费）'),
++            }, copiedKey === 'report-sarif' ? t('已导出') : t('导出 SARIF')),
+             // Gap #4: `.iterate/` artifacts are unreachable from the browser;
+             // this copies the one instruction that makes the model echo them
+             // into the session stream (which is what every panel scans).
+diff --git a/harness/iterate-plugin/src/index.ts b/harness/iterate-plugin/src/index.ts
+index 76b2f0ba..704c2701 100644
+--- a/harness/iterate-plugin/src/index.ts
++++ b/harness/iterate-plugin/src/index.ts
+@@ -2,16 +2,18 @@
+  * iterate-plugin — dsh plugin for the iterate autonomous closed-loop workflow
+  *
+  * Architecture:
+- * - The plugin registers 17 tools (14 original + 3 v3.0 quality command center tools)
++ * - The plugin registers 18 tools (14 original + 3 v3.0 quality command center
++ *   tools + 1 v3.9 report export)
+  *   Original: config, validate, decision-log, context, review, triage, fix, diff,
+  *   rollback, checkpoint, status, history, prune, transcript
+  *   v3.0: experience, quality_gate, defense_events
++ *   v3.9: report
+  * - The plugin injects a system prompt section teaching the iterate workflow pattern
+  * - The model (prompted by the skill) writes a workflow script using dsh's `workflow` tool
+  * - The workflow script uses `agent()` / `parallel()` / `phase()` / `log()` to orchestrate
+- * - Subagents use the 17 tools to do real work (read config, run validation, log decisions,
++ * - Subagents use the 18 tools to do real work (read config, run validation, log decisions,
+  *   review, triage, apply/rollback/fixing, checkpoint, status, history, prune, transcript,
+- *   query experience bank, check quality gates, query defense events)
++ *   query experience bank, check quality gates, query defense events, export a report)
+  * - A `tools/pre-execute` hook gates destructive iterate calls behind human approval
+  *   (F8 observatory approval policy: ask / deny / allow).
+  *
+@@ -23,7 +25,7 @@
+  *
+  * Key files:
+  * - src/index.ts      — Plugin entry: register tools + inject skill prompt
+- * - src/tools/        — 17 tool implementations (14 original + 3 v3.0)
++ * - src/tools/        — 18 tool implementations (14 original + 3 v3.0 + 1 v3.9)
+  * - src/config-loader.ts — YAML config loading
+  * - src/types.ts     — Shared types
+  */
+@@ -43,6 +45,7 @@ import { registerTranscriptTool } from './tools/transcript.ts'
+ import { registerExperienceBankTool } from './tools/experience-bank.ts'
+ import { registerQualityGateTool } from './tools/quality-gate.ts'
+ import { registerDefenseEventsTool } from './tools/defense-events.ts'
++import { registerReportTool } from './tools/report.ts'
+ import { registerSessionHooks } from './session-hooks.ts'
+ import { registerLiveCapture } from './live.ts'
+ import { installWorkingDirectoryContext } from './working-directory.ts'
+@@ -92,6 +95,8 @@ export function apply(ctx: Context): void {
+     ['iterate_experience', () => registerExperienceBankTool(ctx)],
+     ['iterate_quality_gate', () => registerQualityGateTool(ctx)],
+     ['iterate_defense_events', () => registerDefenseEventsTool(ctx)],
++    // v3.9: PR-ready / CI-ready report export
++    ['iterate_report', () => registerReportTool(ctx)],
+   ]
+   for (const [toolName, register] of toolRegistrations) {
+     try {
+diff --git a/harness/iterate-plugin/src/tools/transcript.ts b/harness/iterate-plugin/src/tools/transcript.ts
+index 757ecadf..b1568ef2 100644
+--- a/harness/iterate-plugin/src/tools/transcript.ts
++++ b/harness/iterate-plugin/src/tools/transcript.ts
+@@ -35,11 +35,89 @@ import { transcriptPath } from '../paths.ts'
+ import { ReviewTranscriptBuilder, MAX_TIMELINE, MAX_ROUNDS, normalizeManifestBounds } from '../transcript.ts'
+ import { readDecisionLogDetailed } from './decision-log.ts'
+ import { readLive } from '../live.ts'
++import {
++  buildRunRecord,
++  appendRunRecord,
++  readRunRecords,
++  sessionOf,
++  type IterateRunRecord,
++  type StoredRunRecord,
++} from '../session-record.ts'
+ import type {
+   TranscriptManifest,
+   TranscriptFix,
+ } from '../types.ts'
+ 
++/** Severity tally over a manifest's (globally deduped) findings. */
++function severityCounts(findings: unknown): IterateRunRecord['findings'] {
++  const counts = { total: 0, critical: 0, high: 0, medium: 0, low: 0 }
++  if (!Array.isArray(findings)) return counts
++  for (const f of findings) {
++    if (!f || typeof f !== 'object') continue
++    const sev = (f as { severity?: unknown }).severity
++    counts.total++
++    if (sev === 'critical') counts.critical++
++    else if (sev === 'high') counts.high++
++    else if (sev === 'medium') counts.medium++
++    else counts.low++
++  }
++  return counts
++}
++
++/** Build the compact session-linked record from a finished manifest. */
++function runRecordFromManifest(
++  manifest: TranscriptManifest,
++  qualityStatus: 'pass' | 'fail' | 'pending' | null = null,
++): IterateRunRecord {
++  return buildRunRecord({
++    project: manifest.project,
++    goal: manifest.goal,
++    mode: manifest.mode,
++    taskMode: manifest.taskMode,
++    round: manifest.round,
++    maxRounds: manifest.maxRounds,
++    active: manifest.active,
++    stoppedReason: manifest.stoppedReason,
++    convergence: manifest.convergence,
++    counts: severityCounts(manifest.findings),
++    fixedCount: Array.isArray(manifest.fixes) ? manifest.fixes.filter((f) => f.success !== false).length : 0,
++    qualityStatus,
++  })
++}
++
++/**
++ * Rebuild a (summary-only) transcript manifest from a session-linked record.
++ *
++ * Degraded by design: the record carries the run SUMMARY (mode / goal / round /
++ * max-rounds / end state / convergence series), not the per-finding detail, so
++ * the recovered manifest has an empty `findings`/`fixes`/`timeline`. It exists
++ * so the observatory shows the real run header + trend after `.iterate/` is
++ * lost, instead of a blank panel. Round rows stay empty because the record has
++ * no per-thread narration.
++ */
++export function recoverManifestFromRecord(
++  record: IterateRunRecord,
++  fallbackProject: string,
++  approval: 'ask' | 'deny' | 'allow',
++): TranscriptManifest {
++  const builder = new ReviewTranscriptBuilder({
++    project: record.project || fallbackProject,
++    mode: record.mode,
++    taskMode: record.taskMode,
++    approval,
++    goal: record.goal,
++    maxRounds: record.maxRounds,
++  })
++  const series = Array.isArray(record.convergence) ? record.convergence : []
++  for (let i = 0; i < Math.min(series.length, MAX_ROUNDS); i += 1) {
++    const n = series[i]
++    if (typeof n === 'number' && Number.isFinite(n) && n >= 0) builder.snapshotConvergence(i + 1, n)
++  }
++  if (record.round > 0) builder.advanceRound(record.round, record.maxRounds)
++  if (!record.active) builder.finish(record.stoppedReason ?? undefined)
++  return builder.serialize()
++}
++
+ /** Build per-dimension threads for one round from its (dimension-tagged) findings. */
+ function captureRound(builder: ReviewTranscriptBuilder, round: unknown): void {
+   if (!round || typeof round !== 'object') return
+@@ -158,27 +236,37 @@ export function registerTranscriptTool(ctx: {
+   ctx.tools.register(
+     defineTool({
+       name: 'iterate_transcript',
+-      // `read` never writes; `capture`/`nudge` persist transcript state → only
+-      // read joins a parallel dispatch group.
+-      isConcurrencySafe: (args) => (args as { operation?: unknown }).operation === 'read',
++      // `read`/`recall` never write; `capture`/`nudge` persist transcript state
++      // → only the read shapes join a parallel dispatch group.
++      isConcurrencySafe: (args) => {
++        const op = (args as { operation?: unknown }).operation
++        return op === 'read' || op === 'recall'
++      },
+       description:
+         'Runtime-observatory transcript for the iterate workflow. ' +
+         '`read` returns the current persisted transcript manifest (per-reviewer threads, ' +
+         'convergence series, findings, fixes, checkpoint, timeline, and any steering nudge ' +
+         'written for the next round) — or, when the file is missing/malformed, a structured ' +
+-        'empty view (`found:false` plus a blank manifest). ' +
++        'empty view (`found:false` plus a blank manifest). When the on-disk file is gone but the ' +
++        'session carries a linked run record (dsh ≥ 0.2.1-rc.1), `read` RECOVERS a summary manifest ' +
++        'from that record and sets `recovered:true`. ' +
+         '`capture` builds a fresh transcript from the review `rounds` + `report`, folds in the ' +
+         'decision-log timeline, and persists it (call once after the final aggregate so the UI ' +
+         'reflects the run; skipped when `observatory.capture` is disabled). Round validation outcomes ' +
+         'can be carried on capture via `validations` ({round, command, exitCode, allowed, rejectReason?}). ' +
++        'On a successful capture the tool ALSO appends a compact run record onto the dsh session log ' +
++        '(best-effort; reported as `sessionRecord`) so the run survives `.iterate/` loss and travels with ' +
++        'the session. ' +
++        '`recall` lists the session-linked run records (newest first) — useful to audit a run after ' +
++        'restart or to confirm the write took. ' +
+         '`nudge` sets (text) or clears (text:null or an empty string) steering text the next round\'s reviewers read. ' +
+         'Purely local and deterministic — never touches source files.',
+       parameters: {
+         operation: {
+           type: 'string',
+           required: true,
+-          description: '"read" to fetch the manifest, "capture" to persist one, "nudge" to set steering text.',
+-          enum: ['read', 'capture', 'nudge'],
++          description: '"read" to fetch the manifest, "capture" to persist one, "recall" to list session-linked run records, "nudge" to set steering text.',
++          enum: ['read', 'capture', 'recall', 'nudge'],
+         },
+         rounds: {
+           type: 'json',
+@@ -261,6 +349,19 @@ export function registerTranscriptTool(ctx: {
+               description: 'For `capture`: true when nothing was persisted because `observatory.capture` is disabled.',
+             },
+             reason: { type: 'string', description: 'For a skipped `capture`: why persistence was skipped.' },
++            recovered: {
++              type: 'boolean',
++              description: 'For `read`: true when the manifest was rebuilt from a session-linked run record because the on-disk file was missing or unreadable.',
++            },
++            supported: {
++              type: 'boolean',
++              description: 'For `recall`: whether the host exposes the dsh session state-record API (dsh ≥ 0.2.1-rc.1).',
++            },
++            records: { type: 'json', description: 'For `recall`: session-linked run records, newest first.' },
++            sessionRecord: {
++              type: 'json',
++              description: 'For `capture`/`read`: the session-link outcome/position (`{linked, seq}` on capture, `{seq, updatedAt}` on a recovery).',
++            },
+             error: { type: 'string' },
+           },
+         },
+@@ -296,11 +397,59 @@ export function registerTranscriptTool(ctx: {
+               approval,
+             }).serialize() as unknown as JsonValue,
+           })
+-          if (!existsSync(file)) return emptyView()
++          // Recovery (dsh ≥ 0.2.1-rc.1): when the on-disk manifest is gone
++          // but the SESSION that produced the run carries a linked run record,
++          // rebuild a summary manifest so the observatory shows the real run
++          // header + trend instead of a blank panel. Best-effort: no session,
++          // no API, or no record all fall back to `emptyView()`.
++          const recover = async ():
++            | Promise<{ transcript: JsonValue; sessionRecord: JsonValue } | null> => {
++            const session = sessionOf(exec)
++            if (!session) return null
++            const { supported, records } = await readRunRecords(session)
++            if (!supported || records.length === 0) return null
++            const latest = records[records.length - 1] as StoredRunRecord
++            return {
++              transcript: normalizeManifestBounds(
++                recoverManifestFromRecord(latest, projectRoot, approval),
++              ) as unknown as JsonValue,
++              sessionRecord: {
++                seq: latest.seq,
++                time: latest.time,
++                updatedAt: latest.updatedAt,
++              } as unknown as JsonValue,
++            }
++          }
++          if (!existsSync(file)) {
++            const recovered = await recover()
++            if (recovered) {
++              return {
++                operation: 'read',
++                found: true,
++                recovered: true,
++                live: live as unknown as JsonValue,
++                transcript: recovered.transcript,
++                sessionRecord: recovered.sessionRecord,
++              }
++            }
++            return emptyView()
++          }
+           let parsed: unknown
+           try {
+             parsed = JSON.parse(await readFile(file, 'utf-8'))
+           } catch (err) {
++            const recovered = await recover()
++            if (recovered) {
++              return {
++                operation: 'read',
++                found: true,
++                recovered: true,
++                live: live as unknown as JsonValue,
++                transcript: recovered.transcript,
++                sessionRecord: recovered.sessionRecord,
++                error: `Recovered a summary from the session log; on-disk transcript was unreadable (${err instanceof Error ? err.message : String(err)}).`,
++              }
++            }
+             return {
+               ...emptyView(),
+               error: `Failed to read transcript: ${err instanceof Error ? err.message : String(err)}`,
+@@ -310,6 +459,18 @@ export function registerTranscriptTool(ctx: {
+             // `JSON.parse` happily accepts `null`, `[]` and `{}` — values that
+             // are parseable but carry no manifest. Surfacing them as
+             // `found:true` made the observatory render junk panels.
++            const recovered = await recover()
++            if (recovered) {
++              return {
++                operation: 'read',
++                found: true,
++                recovered: true,
++                live: live as unknown as JsonValue,
++                transcript: recovered.transcript,
++                sessionRecord: recovered.sessionRecord,
++                error: 'Recovered a summary from the session log; on-disk file is not a valid manifest.',
++              }
++            }
+             return {
+               ...emptyView(),
+               error: 'Transcript file is not a valid manifest; returning an empty view.',
+@@ -326,6 +487,22 @@ export function registerTranscriptTool(ctx: {
+           }
+         }
+ 
++        if (args.operation === 'recall') {
++          // New capability: list the run records this plugin appended onto the
++          // dsh session log (dsh ≥ 0.2.1-rc.1). Read-only; degrades to
++          // `supported:false` on a host without the API.
++          const session = sessionOf(exec)
++          const { supported, records, error } = await readRunRecords(session)
++          const newestFirst = [...records].reverse()
++          return {
++            operation: 'recall',
++            found: newestFirst.length > 0,
++            supported,
++            records: newestFirst as unknown as JsonValue,
++            ...(error ? { error } : {}),
++          }
++        }
++
+         if (args.operation === 'nudge') {
+           // Read-modify-write across processes: a concurrent nudge in a sibling
+           // process would otherwise read the same manifest and write back over
+@@ -498,17 +675,30 @@ export function registerTranscriptTool(ctx: {
+         else if (convergence.length > 0 && last === 0) builder.finish('converged')
+         else if (roundsExecuted > 0) builder.finish('max_rounds_reached')
+ 
+-        const persisted = await persistChecked(file, builder.serialize())
++        const manifest = builder.serialize()
++        const persisted = await persistChecked(file, manifest)
+         if (!persisted.ok) {
+           return { operation: 'capture', found: true, updated: false, error: persisted.error }
+         }
++        // Session link (dsh ≥ 0.2.1-rc.1): append a compact run record onto the
++        // session log so the run survives `.iterate/` loss and travels with the
++        // session. Best-effort — a link failure is reported, never fatal (the
++        // on-disk capture above already succeeded).
++        let sessionRecord: JsonValue
++        const linkSession = await appendRunRecord(sessionOf(exec), runRecordFromManifest(manifest))
++        sessionRecord = (
++          linkSession.ok
++            ? { linked: true, seq: linkSession.seq }
++            : { linked: false, supported: linkSession.supported, reason: linkSession.error }
++        ) as unknown as JsonValue
+         const live = await readLive(projectRoot)
+         return {
+           operation: 'capture',
+           found: true,
+           updated: true,
+           live: live as unknown as JsonValue,
+-          transcript: builder.serialize() as unknown as JsonValue,
++          transcript: manifest as unknown as JsonValue,
++          sessionRecord,
+         }
+       },
+     }),
+diff --git a/harness/iterate-plugin/test/index.test.ts b/harness/iterate-plugin/test/index.test.ts
+index 595bbec9..3e335b6d 100644
+--- a/harness/iterate-plugin/test/index.test.ts
++++ b/harness/iterate-plugin/test/index.test.ts
+@@ -8,7 +8,7 @@ import { START_INSTRUCTIONS } from '../lib/parse.js'
+ 
+ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+ 
+-/** The 17 tools `apply()` is allowed to register (source of truth below). */
++/** The 18 tools `apply()` is allowed to register (source of truth below). */
+ const REGISTERED_TOOLS = [
+   'iterate_config',
+   'iterate_validate',
+@@ -27,6 +27,7 @@ const REGISTERED_TOOLS = [
+   'iterate_experience',
+   'iterate_quality_gate',
+   'iterate_defense_events',
++  'iterate_report',
+ ]
+ 
+ describe('apply() bootstrap', () => {
+@@ -35,7 +36,7 @@ describe('apply() bootstrap', () => {
+     assert.deepEqual(inject, ['tools', 'systemPrompt'])
+   })
+ 
+-  it('registers all 17 tools and injects the skill prompt section', () => {
++  it('registers all 18 tools and injects the skill prompt section', () => {
+     const registered: string[] = []
+     const sections: Array<{ name: string; order: number; text?: string }> = []
+     const ctxMock = {
+@@ -88,7 +89,7 @@ describe('apply() bootstrap', () => {
+   })
+ 
+   it('wires the gate BEFORE any tool registration (partial load fails closed)', () => {
+-    // Regression: the hooks used to be registered AFTER the 17 tools, so a
++    // Regression: the hooks used to be registered AFTER the 18 tools, so a
+     // failure mid-list left the already-registered tools running with NO
+     // pre-execute approval gate. The gate must be first — a partial load may
+     // only err toward MORE gating, never less.
+@@ -115,7 +116,7 @@ describe('apply() bootstrap', () => {
+     assert.equal(order[order.length - 1], 'section')
+   })
+ 
+-  it('isolates a failing tool registration: the other 16 still load', () => {
++  it('isolates a failing tool registration: the other 17 still load', () => {
+     const registered: string[] = []
+     const sections: string[] = []
+     const ctxMock = {
+@@ -131,7 +132,7 @@ describe('apply() bootstrap', () => {
+ 
+     const warnings = withSilencedWarns(() => apply(ctxMock as never))
+ 
+-    assert.equal(registered.length, 16, `registered: ${registered.join(', ')}`)
++    assert.equal(registered.length, 17, `registered: ${registered.join(', ')}`)
+     assert.ok(!registered.includes('iterate_review'))
+     // The failure is logged, not swallowed silently.
+     assert.ok(
+@@ -158,7 +159,7 @@ describe('apply() bootstrap', () => {
+ 
+     withSilencedWarns(() => apply(ctxMock as never))
+ 
+-    assert.equal(registered.length, 17)
++    assert.equal(registered.length, 18)
+     assert.ok(events.includes('tools/pre-execute'), 'the approval gate must survive a prompt failure')
+   })
+ })
+@@ -232,7 +233,7 @@ describe('client copy text ∈ registered command/instruction set (gap #1)', ()
+     assert.ok(bundle.includes('iterate_triage'), 'bundle must carry the apply instruction')
+   })
+ 
+-  it('every iterate_* tool the client names is one of the 17 registered tools', () => {
++  it('every iterate_* tool the client names is one of the 18 registered tools', () => {
+     const referenced = new Set([...clientSource.matchAll(/\biterate_[a-z_]+\b/g)].map((m) => m[0]!))
+     // localStorage key fixture, not a tool.
+     referenced.delete('iterate_storage_test__')

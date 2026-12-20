@@ -1,0 +1,2734 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 378880af..b5c20ea3 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,23 @@
+ 
+ ---
+ 
++## [3.4.4] — 2026-09-25
++
++### 新增 / Added
++
++- **版本一致性锁扩至 5 源（F5）**：`tests/test_release_meta.py` 现同时锁 `pyproject.toml` / `iterate_cli/__init__.py` / `SKILL.md` frontmatter / `npm-installer/package.json` / `CHANGELOG.md` 五个版本源，任一漂移即红；`CHANGELOG` 首个 `## [x.y.z]` 表头成为第 5 锁定源。
++
++### 修复 / Fixes
++
++- **CHANGELOG 孤儿 `[3.4.1]` 块补表头（F5）**：`[3.4.2]` 与 `[3.4.0]` 之间的修复/加固/测试内容（F28–F31 批次）先前缺失 `## [3.4.1]` 表头，现补齐 `## [3.4.1] — 2026-09-16`，恢复版本链完整。
++- **release tarball 剔除贴近重复的开发目录（F4）**：`release.yml` 的 `git archive` 现将 `kernel/`、`tests/`、`.githooks/`、`badges/` 一并从发布包剔除（原先仅 `:!harness`），避免技能发布包携带重复/冗余开发目录。
++
++### 测试 / Tests
++
++- `tests/test_release_meta.py` 新增 `_changelog_version()` 并将断言升级为五源一致；孤儿块表头由 `test_changelog_orphan_heading`（`test_release_meta.py`）锁定。
++
++---
++
+ ## [3.4.3] — 2026-09-19
+ 
+ ### 修复 / Fixes
+@@ -56,6 +73,8 @@
+ 
+ ---
+ 
++## [3.4.1] — 2026-09-16
++
+ ### 修复 / Fixes
+ 
+ - **`iterate update` 子进程超时生效（F28）**：`updater._run_command` 先前只把 `timeout` 参数接住却从未传给 `subprocess.run` —— `GIT_TIMEOUT_SECONDS`（120s）与 `PIP_TIMEOUT_SECONDS`（600s）是花瓶常量，`git pull --ff-only` / `pip install` 一旦挂起，整个 `iterate update` 会无限阻塞；现生产默认 runner 真正以 `timeout=` 传给 `subprocess.run`，`subprocess.TimeoutExpired` 转成可读的 `RuntimeError`（清晰报错指令与超时时长），注入的测试 runner 保持原 `(argv)` 契约不变。
+diff --git a/SKILL.md b/SKILL.md
+index 0218dfee..d1855f0d 100644
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -3,7 +3,7 @@ name: iterate
+ slug: iterate-skill
+ displayName: Iterate
+ description: Fully automated multi-round code iteration with configurable N-dimension parallel review, onboarding/personalization, and a cross-assistant installer/update system with mandatory SHA256 checksum verification. v3.0 adds a dual-mode (the original iterate mode plus a defensive-programming mode via /iterate defensive) that performs normal incremental coding tasks with defensive discipline end-to-end.
+-version: 3.4.3
++version: 3.4.4
+ permissions:
+   file_read: true
+   file_write: true
+diff --git a/harness/iterate-harness/frontend/web/src/api.ts b/harness/iterate-harness/frontend/web/src/api.ts
+index fb7de4b2..69061493 100644
+--- a/harness/iterate-harness/frontend/web/src/api.ts
++++ b/harness/iterate-harness/frontend/web/src/api.ts
+@@ -76,7 +76,25 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+     let detail: unknown = undefined;
+     try {
+       const body = (await response.json()) as { message?: string; detail?: unknown };
+-      if (body.message) message = body.message;
++      // FastAPI reports human-readable failures under ``detail`` (a string for
++      // HTTPException, a list of issues for a 422). Every backend error message
++      // was being dropped on the floor, so the UI showed "控制失败：HTTP 409"
++      // with no indication of what to do — including the 401 that names the
++      // exact recovery command. Prefer whichever field actually carries text.
++      if (typeof body.detail === "string" && body.detail) {
++        message = body.detail;
++      } else if (Array.isArray(body.detail) && body.detail.length > 0) {
++        message = body.detail
++          .map((issue) => {
++            const entry = issue as { msg?: unknown; loc?: unknown };
++            const loc = Array.isArray(entry.loc) ? entry.loc.join(".") : "";
++            const text = typeof entry.msg === "string" ? entry.msg : JSON.stringify(entry);
++            return loc ? `${loc}: ${text}` : text;
++          })
++          .join("; ");
++      } else if (body.message) {
++        message = body.message;
++      }
+       detail = body.detail;
+     } catch {
+       // non-JSON error body; keep default message
+@@ -137,12 +155,14 @@ export const api = {
+     severity?: string,
+     dimension?: string,
+     limit = 500,
++    offset = 0,
+   ): Promise<FindingsResponse> =>
+     request<FindingsResponse>(
+       `/runs/findings${buildQuery(projectRoot, {
+         severity,
+         dimension,
+         limit,
++        offset,
+       })}`,
+     ),
+ 
+diff --git a/harness/iterate-harness/frontend/web/src/types.ts b/harness/iterate-harness/frontend/web/src/types.ts
+index d096b9d4..5a74cd3e 100644
+--- a/harness/iterate-harness/frontend/web/src/types.ts
++++ b/harness/iterate-harness/frontend/web/src/types.ts
+@@ -82,8 +82,12 @@ export interface Finding {
+ 
+ export interface FindingsResponse {
+   findings: Finding[];
++  /** Total findings on disk *before* pagination/filtering. */
+   total: number;
++  /** Number of findings actually returned in this page (not a page number). */
+   page: number;
++  /** True when `total` exceeds the rows returned, so rows are missing. */
++  truncated: boolean;
+ }
+ 
+ export interface CheckpointView {
+diff --git a/harness/iterate-harness/src/iterate_harness/api/client.py b/harness/iterate-harness/src/iterate_harness/api/client.py
+index 1cc8de5c..90b6685f 100644
+--- a/harness/iterate-harness/src/iterate_harness/api/client.py
++++ b/harness/iterate-harness/src/iterate_harness/api/client.py
+@@ -94,20 +94,43 @@ def _is_retryable(exc: Exception) -> bool:
+     return False
+ 
+ 
++def _retry_after_seconds(exc: APIStatusError) -> float | None:
++    """Extract a usable ``Retry-After`` value (seconds form) from an API error."""
++    sources: list[object] = [getattr(exc, "headers", None)]
++    response = getattr(exc, "response", None)
++    if response is not None:
++        sources.append(getattr(response, "headers", None))
++    for headers in sources:
++        if headers is None:
++            continue
++        getter = getattr(headers, "get", None)
++        if not callable(getter):
++            continue
++        try:
++            raw = getter("retry-after")
++        except (AttributeError, TypeError):
++            continue
++        if raw is None:
++            continue
++        try:
++            return float(raw)
++        except (ValueError, TypeError) as invalid_exc:
++            log.debug("Ignoring invalid retry-after header %r: %s", raw, invalid_exc)
++    return None
++
++
+ def _get_retry_delay(attempt: int, exc: Exception | None = None) -> float:
+     """Calculate delay with exponential backoff and jitter."""
+     import random
+ 
+-    # Check for Retry-After header
++    # Check for Retry-After header. ``APIStatusError.headers`` is the httpx
++    # response headers object, not a dict, and it is case-insensitive —
++    # reading a dict out of it silently never found anything, so a provider
++    # asking for a 30s backoff got the 1s default and burned its retry budget.
+     if isinstance(exc, APIStatusError):
+-        headers = getattr(exc, "headers", None)
+-        if isinstance(headers, dict):
+-            val = headers.get("retry-after")
+-            if val:
+-                try:
+-                    return min(float(val), MAX_DELAY)
+-                except (ValueError, TypeError) as invalid_exc:
+-                    log.debug("Ignoring invalid retry-after header %r: %s", val, invalid_exc)
++        val = _retry_after_seconds(exc)
++        if val is not None:
++            return min(val, MAX_DELAY)
+ 
+     delay: float = min(BASE_DELAY * (2 ** attempt), MAX_DELAY)
+     jitter: float = random.uniform(0.0, delay * 0.25)
+@@ -140,14 +163,31 @@ class AnthropicApiClient:
+         last_error: Exception | None = None
+ 
+         for attempt in range(MAX_RETRIES + 1):
++            emitted = False
+             try:
+                 async for event in self._stream_once(request):
++                    emitted = True
+                     yield event
+                 return  # Success
+             except IterateHarnessApiError:
+                 raise  # Auth errors are not retried
+             except Exception as exc:
+                 last_error = exc
++                if emitted:
++                    # The attempt already streamed events to the caller.
++                    # Replaying the request would duplicate the visible output
++                    # and, worse, orphan the tool_use blocks already in the
++                    # transcript (their tool_result never arrives) — the next
++                    # request is then rejected with a 400. Surface the failure
++                    # instead of corrupting the conversation.
++                    log.error(
++                        "API stream failed after %d event(s) were emitted; not retrying: %s",
++                        1,
++                        exc,
++                    )
++                    if isinstance(exc, APIError):
++                        raise _translate_api_error(exc) from exc
++                    raise RequestFailure(str(exc)) from exc
+                 if attempt >= MAX_RETRIES or not _is_retryable(exc):
+                     if isinstance(exc, APIError):
+                         raise _translate_api_error(exc) from exc
+diff --git a/harness/iterate-harness/src/iterate_harness/api/openai_client.py b/harness/iterate-harness/src/iterate_harness/api/openai_client.py
+index 7233f690..6a79a285 100644
+--- a/harness/iterate-harness/src/iterate_harness/api/openai_client.py
++++ b/harness/iterate-harness/src/iterate_harness/api/openai_client.py
+@@ -271,14 +271,25 @@ class OpenAICompatibleClient:
+         last_error: Exception | None = None
+ 
+         for attempt in range(MAX_RETRIES + 1):
++            emitted = False
+             try:
+                 async for event in self._stream_once(request):
++                    emitted = True
+                     yield event
+                 return
+             except IterateHarnessApiError:
+                 raise
+             except Exception as exc:
+                 last_error = exc
++                if emitted:
++                    # Already streamed to the caller: replaying would duplicate
++                    # the visible text and orphan the tool_call/tool message
++                    # pair the provider requires, so the *next* request fails.
++                    log.error(
++                        "OpenAI API stream failed after events were emitted; not retrying: %s",
++                        exc,
++                    )
++                    raise self._translate_error(exc) from exc
+                 if attempt >= MAX_RETRIES or not self._is_retryable(exc):
+                     raise self._translate_error(exc) from exc
+ 
+diff --git a/harness/iterate-harness/src/iterate_harness/tasks/manager.py b/harness/iterate-harness/src/iterate_harness/tasks/manager.py
+index 549534d4..bd15ff55 100644
+--- a/harness/iterate-harness/src/iterate_harness/tasks/manager.py
++++ b/harness/iterate-harness/src/iterate_harness/tasks/manager.py
+@@ -6,6 +6,7 @@ import asyncio
+ import json
+ import logging
+ import os
++import signal
+ import time
+ from dataclasses import replace
+ from pathlib import Path
+@@ -25,6 +26,49 @@ _TASK_RESTART_NOTICE = "[IterateHarness] Agent task restarted; prior interactive
+ #: and 2× the cap between trims.
+ _OUTPUT_CAP_BYTES = 8 * 1024 * 1024
+ 
++#: Grace period between the cooperative stop signal and SIGKILL.
++_STOP_GRACE_SECONDS = 3.0
++#: How long ``stop_task`` waits for the watcher to publish the final record.
++_WATCHER_DRAIN_SECONDS = 3.0
++#: Upper bound on retained (terminal) task records. Older terminal records are
++#: evicted so a long swarm session cannot grow the manager without limit.
++_MAX_TERMINAL_RECORDS = 200
++
++
++def _terminate_signal() -> signal.Signals:
++    """Return the cooperative stop signal for this platform."""
++    return signal.SIGTERM if hasattr(signal, "SIGTERM") else signal.SIGINT
++
++
++def _signal_process_tree(
++    process: asyncio.subprocess.Process,
++    sig: signal.Signals,
++    *,
++    ignore_missing: bool = False,
++) -> None:
++    """Signal a task's whole process group, not just the direct child.
++
++    Tasks are spawned with ``start_new_session=True``, so each one leads its
++    own process group. Signalling only ``process`` would leave every grandchild
++    (a dev server, a watcher, a ``bash -c`` helper) running after the task is
++    reported "killed" — unowned code still mutating the repo and burning tokens.
++    """
++    pid = process.pid
++    if pid is None:
++        return
++    try:
++        os.killpg(os.getpgid(pid), sig)
++    except (ProcessLookupError, PermissionError, OSError):
++        if ignore_missing:
++            return
++        # No process group (already reaped, or the platform refused): fall back
++        # to the direct child.
++        try:
++            process.send_signal(sig)
++        except (ProcessLookupError, OSError, ValueError) as exc:
++            if not ignore_missing:
++                log.debug("Could not signal task process %s: %s", pid, exc)
++
+ 
+ def _trim_output_front(path: Path) -> None:
+     """Drop the oldest bytes of ``path`` so it holds at most ``_OUTPUT_CAP_BYTES``."""
+@@ -235,7 +279,7 @@ class BackgroundTaskManager:
+         return task
+ 
+     async def stop_task(self, task_id: str) -> TaskRecord:
+-        """Terminate a running task."""
++        """Terminate a running task (and its whole process group)."""
+         task = self._require_task(task_id)
+         process = self._processes.get(task_id)
+         if process is None:
+@@ -243,23 +287,44 @@ class BackgroundTaskManager:
+                 return task
+             raise ValueError(f"Task {task_id} is not running")
+ 
+-        process.terminate()
++        # Mark the record killed BEFORE signalling the process. The watcher task
++        # resumes on process exit and publishes the terminal state; if it got
++        # there first it would overwrite "killed" with "failed" (a SIGTERM
++        # exit code is non-zero) and fire the completion listeners with a
++        # misleading failure — which unregisters agent listeners and makes the
++        # coordinator wait forever for a task it deliberately stopped.
++        task.status = "killed"
++        task.ended_at = time.time()
++
++        _signal_process_tree(process, _terminate_signal())
+         try:
+-            await asyncio.wait_for(process.wait(), timeout=3)
++            await asyncio.wait_for(asyncio.shield(process.wait()), timeout=_STOP_GRACE_SECONDS)
+         except asyncio.TimeoutError:
+-            process.kill()
++            _signal_process_tree(process, signal.SIGKILL, ignore_missing=True)
+             await process.wait()
+         await _close_process_stdin(process)
+ 
+-        task.status = "killed"
+-        task.ended_at = time.time()
+-        return task
++        # Let the watcher publish the final record (return_code + listeners)
++        # before returning, so callers never observe a half-finalized task.
++        waiter = self._waiters.get(task_id)
++        if waiter is not None and not waiter.done():
++            try:
++                await asyncio.wait_for(
++                    asyncio.shield(waiter), timeout=_WATCHER_DRAIN_SECONDS
++                )
++            except (asyncio.TimeoutError, asyncio.CancelledError):
++                log.debug("Task %s watcher did not settle in time after stop", task_id)
++        return self._require_task(task_id)
+ 
+     async def write_to_task(self, task_id: str, data: str) -> None:
+         """Write one line to task stdin, auto-resuming local agents when needed."""
+         task = self._require_task(task_id)
+         payload = _encode_task_worker_payload(data)
+-        async with self._input_locks[task_id]:
++        # ``setdefault`` (not ``[...]``): a task whose spawn failed keeps its
++        # record but has no lock left, and the coordinator's recovery path
++        # (send_message right after a failed spawn) must not blow up with a
++        # bare KeyError.
++        async with self._input_locks.setdefault(task_id, asyncio.Lock()):
+             process = await self._ensure_writable_process(task)
+             stdin = process.stdin
+             if stdin is None:
+@@ -333,6 +398,28 @@ class BackgroundTaskManager:
+         await self._notify_completion_listeners(task)
+         self._processes.pop(task_id, None)
+         self._waiters.pop(task_id, None)
++        self._evict_old_terminal_records()
++
++    def _evict_old_terminal_records(self) -> None:
++        """Drop the oldest terminal records once the cap is exceeded.
++
++        A long swarm session spawns one record per agent; without a bound the
++        manager (and ``task_list``) grows without limit. Only *terminal*
++        records are evicted, and only after their process is gone, so a live
++        task can never be dropped.
++        """
++        terminal = [
++            task
++            for task in self._tasks.values()
++            if task.status in {"completed", "failed", "killed"} and task.id not in self._processes
++        ]
++        if len(terminal) <= _MAX_TERMINAL_RECORDS:
++            return
++        terminal.sort(key=lambda item: item.ended_at or item.created_at)
++        for task in terminal[: len(terminal) - _MAX_TERMINAL_RECORDS]:
++            self._tasks.pop(task.id, None)
++            self._output_locks.pop(task.id, None)
++            self._input_locks.pop(task.id, None)
+ 
+     async def _copy_output(self, task_id: str, process: asyncio.subprocess.Process) -> None:
+         if process.stdout is None:
+@@ -341,7 +428,7 @@ class BackgroundTaskManager:
+             chunk = await process.stdout.read(4096)
+             if not chunk:
+                 return
+-            async with self._output_locks[task_id]:
++            async with self._output_locks.setdefault(task_id, asyncio.Lock()):
+                 path = self._tasks[task_id].output_file
+                 # Bound the on-disk output under the same lock that guards
+                 # every append: a runaway worker must never fill the disk and
+@@ -389,6 +476,10 @@ class BackgroundTaskManager:
+                 stdout=asyncio.subprocess.PIPE,
+                 stderr=asyncio.subprocess.STDOUT,
+                 env=merged_env,
++                # Own process group: a stop must reach every descendant, and a
++                # Ctrl-C at the terminal must not race the harness' own
++                # teardown into a half-signalled group.
++                start_new_session=True,
+             )
+         else:
+             assert task.command is not None
+@@ -399,6 +490,7 @@ class BackgroundTaskManager:
+                 stdout=asyncio.subprocess.PIPE,
+                 stderr=asyncio.subprocess.STDOUT,
+                 env=merged_env,
++                start_new_session=True,
+             )
+         self._processes[task_id] = process
+         self._waiters[task_id] = asyncio.create_task(
+@@ -434,7 +526,39 @@ class BackgroundTaskManager:
+         task.return_code = None
+         with task.output_file.open("ab") as handle:
+             handle.write(_TASK_RESTART_NOTICE.encode("utf-8"))
+-        return await self._start_process(task.id)
++        try:
++            return await self._start_process(task.id)
++        except Exception:
++            # Same rule as the initial spawn: never leave a record that says
++            # "running" with no process behind it. Such a ghost can never
++            # reach a terminal state, so task_stop raises "not running" and
++            # every waiter hangs.
++            task.status = "failed"
++            task.ended_at = time.time()
++            task.return_code = -1
++            task.metadata["status_note"] = "Restart failed: the task process could not be started."
++            self._waiters.pop(task.id, None)
++            self._output_locks.pop(task.id, None)
++            self._input_locks.pop(task.id, None)
++            self._generations.pop(task.id, None)
++            self._notify_terminal_sync(task)
++            raise
++
++    def _notify_terminal_sync(self, task: TaskRecord) -> None:
++        """Fire completion listeners for a task that never got to run.
++
++        Used by the spawn-failure paths, where no watcher exists to do it.
++        Listeners are sync/async callables; only the sync ones can run here —
++        an async listener is scheduled so the loop can await it later.
++        """
++        snapshot = replace(task, metadata=dict(task.metadata))
++        for listener_id, listener in list(self._completion_listeners.items()):
++            try:
++                maybe_awaitable = listener(snapshot)
++                if maybe_awaitable is not None:
++                    asyncio.ensure_future(maybe_awaitable)
++            except Exception:
++                log.exception("Task completion listener %s failed for task %s", listener_id, task.id)
+ 
+     async def _notify_completion_listeners(self, task: TaskRecord) -> None:
+         snapshot = replace(task, metadata=dict(task.metadata))
+diff --git a/harness/iterate-harness/src/iterate_harness/tasks/types.py b/harness/iterate-harness/src/iterate_harness/tasks/types.py
+index 4609faa9..31205d51 100644
+--- a/harness/iterate-harness/src/iterate_harness/tasks/types.py
++++ b/harness/iterate-harness/src/iterate_harness/tasks/types.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import re
+ from dataclasses import dataclass, field
+ from pathlib import Path
+ from typing import Literal
+@@ -10,6 +11,32 @@ from typing import Literal
+ TaskType = Literal["local_bash", "local_agent", "remote_agent", "in_process_teammate"]
+ TaskStatus = Literal["pending", "running", "completed", "failed", "killed"]
+ 
++#: Environment variables whose *values* must never reach the model context, a
++#: transcript, or a log line. Keys are matched case-insensitively.
++SECRET_ENV_NAME_PATTERN = re.compile(
++    r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION|PRIVATE)",
++    re.IGNORECASE,
++)
++#: Placeholder substituted for a redacted secret value.
++REDACTED = "***redacted***"
++
++
++def redact_env(env: dict[str, str] | None) -> dict[str, str] | None:
++    """Return ``env`` with every credential-looking value replaced.
++
++    A spawned agent task's environment carries ``ANTHROPIC_API_KEY`` (plus
++    proxy/CA settings). Rendering the raw record — e.g. through ``str(task)``
++    in the ``task_get`` tool — would drop the key straight into the model
++    context and every persisted transcript, where any prompt injection
++    reached by the agent can exfiltrate it.
++    """
++    if env is None:
++        return None
++    return {
++        key: (REDACTED if SECRET_ENV_NAME_PATTERN.search(key) else value)
++        for key, value in env.items()
++    }
++
+ 
+ @dataclass
+ class TaskRecord:
+@@ -30,3 +57,47 @@ class TaskRecord:
+     metadata: dict[str, str] = field(default_factory=dict)
+     env: dict[str, str] | None = None
+     argv: list[str] | None = None
++
++    def redacted(self) -> TaskRecord:
++        """Return a credential-free copy of the record."""
++        clone = TaskRecord(**{**self.__dict__})
++        clone.env = redact_env(self.env)
++        clone.metadata = dict(self.metadata)
++        return clone
++
++    def describe(self) -> str:
++        """Return a credential-free, human-readable rendering of the record."""
++        lines = [
++            f"id: {self.id}",
++            f"type: {self.type}",
++            f"status: {self.status}",
++            f"description: {self.description}",
++            f"cwd: {self.cwd}",
++            f"output_file: {self.output_file}",
++        ]
++        if self.command is not None:
++            lines.append(f"command: {self.command}")
++        if self.argv is not None:
++            lines.append(f"argv: {self.argv}")
++        if self.prompt is not None:
++            lines.append(f"prompt: {self.prompt}")
++        if self.created_at:
++            lines.append(f"created_at: {self.created_at}")
++        if self.started_at is not None:
++            lines.append(f"started_at: {self.started_at}")
++        if self.ended_at is not None:
++            lines.append(f"ended_at: {self.ended_at}")
++        if self.return_code is not None:
++            lines.append(f"return_code: {self.return_code}")
++        if self.metadata:
++            rendered = ", ".join(
++                f"{key}={value}" for key, value in sorted(self.metadata.items())
++            )
++            lines.append(f"metadata: {rendered}")
++        if self.env is not None:
++            redacted = redact_env(self.env) or {}
++            rendered = ", ".join(
++                f"{key}={value}" for key, value in sorted(redacted.items())
++            )
++            lines.append(f"env: {rendered}")
++        return "\n".join(lines)
+diff --git a/harness/iterate-harness/src/iterate_harness/tools/file_edit_tool.py b/harness/iterate-harness/src/iterate_harness/tools/file_edit_tool.py
+index 0efe452e..bf1f4496 100644
+--- a/harness/iterate-harness/src/iterate_harness/tools/file_edit_tool.py
++++ b/harness/iterate-harness/src/iterate_harness/tools/file_edit_tool.py
+@@ -13,7 +13,11 @@ class FileEditToolInput(BaseModel):
+     """Arguments for the file edit tool."""
+ 
+     path: str = Field(description="Path of the file to edit")
+-    old_str: str = Field(description="Existing text to replace")
++    # ``old_str`` must never be empty: ``str.replace("", x)`` inserts the
++    # replacement between *every* character and turns a one-line edit into
++    # silent, total file destruction that still reports success. Reject it at
++    # the schema boundary so the model gets a validation error instead.
++    old_str: str = Field(min_length=1, description="Existing text to replace")
+     new_str: str = Field(description="Replacement text")
+     replace_all: bool = Field(default=False)
+ 
+@@ -46,7 +50,7 @@ class FileEditTool(BaseTool[FileEditToolInput]):
+ 
+         # Serialize with other write/edit tools on the same file and swap the
+         # update in atomically so a crash mid-write can't truncate the file.
+-        from iterate_harness.utils.file_lock import exclusive_file_lock
++        from iterate_harness.utils.file_lock import exclusive_file_lock, sidecar_lock_path
+         from iterate_harness.utils.fs import atomic_write_text, is_regular_file
+ 
+         if not is_regular_file(path):
+@@ -55,14 +59,51 @@ class FileEditTool(BaseTool[FileEditToolInput]):
+                 is_error=True,
+             )
+ 
+-        with exclusive_file_lock(path.with_name(path.name + ".lock")):
+-            original = path.read_text(encoding="utf-8")
++        if not arguments.old_str:
++            # Belt-and-braces: a caller constructing the model directly (bypassing
++            # pydantic validation) must not be able to shred the file either.
++            return ToolResult(
++                output="old_str must not be empty — it is the text to look for, not an insertion point",
++                is_error=True,
++            )
++
++        with exclusive_file_lock(sidecar_lock_path(path)):
++            try:
++                original = path.read_text(encoding="utf-8")
++            except UnicodeDecodeError:
++                return ToolResult(
++                    output=(
++                        f"Cannot edit {path}: the file is not valid UTF-8. "
++                        "Convert it to UTF-8 before editing."
++                    ),
++                    is_error=True,
++                )
+             if arguments.old_str not in original:
+                 return ToolResult(output="old_str was not found in the file", is_error=True)
+ 
+             if arguments.replace_all:
+                 updated = original.replace(arguments.old_str, arguments.new_str)
+             else:
++                occurrences = original.count(arguments.old_str)
++                if occurrences > 1:
++                    # Editing the first of several identical matches silently
++                    # edits the wrong site; tell the model which lines are
++                    # candidates so it can widen ``old_str`` or pass
++                    # ``replace_all``.
++                    lines = [
++                        index + 1
++                        for index, line in enumerate(original.splitlines())
++                        if arguments.old_str in line
++                    ]
++                    return ToolResult(
++                        output=(
++                            f"old_str is not unique in {path}: found {occurrences} matches "
++                            f"(on line(s) {', '.join(str(n) for n in lines)}). "
++                            "Pass a longer old_str that includes surrounding context, "
++                            "or set replace_all=true."
++                        ),
++                        is_error=True,
++                    )
+                 updated = original.replace(arguments.old_str, arguments.new_str, 1)
+ 
+             atomic_write_text(path, updated, encoding="utf-8")
+diff --git a/harness/iterate-harness/src/iterate_harness/tools/file_write_tool.py b/harness/iterate-harness/src/iterate_harness/tools/file_write_tool.py
+index cd8c62bf..6c520f50 100644
+--- a/harness/iterate-harness/src/iterate_harness/tools/file_write_tool.py
++++ b/harness/iterate-harness/src/iterate_harness/tools/file_write_tool.py
+@@ -40,16 +40,30 @@ class FileWriteTool(BaseTool[FileWriteToolInput]):
+             if not allowed:
+                 return ToolResult(output=f"Sandbox: {reason}", is_error=True)
+ 
+-        if arguments.create_directories:
+-            path.parent.mkdir(parents=True, exist_ok=True)
++        # ``create_directories`` is honoured end to end: with it off, a write to
++        # a missing directory fails loudly instead of the atomic writer
++        # silently creating the tree the caller asked not to create.
++        if not arguments.create_directories and not path.parent.is_dir():
++            return ToolResult(
++                output=(
++                    f"Parent directory does not exist: {path.parent} "
++                    "(pass create_directories=true to create it)"
++                ),
++                is_error=True,
++            )
+         # Atomic temp-file + os.replace write: a crash mid-write can never leave
+         # a truncated file, and concurrent write/edit tools serialize on the
+         # lock so read-modify-write races can't corrupt shared files.
+-        from iterate_harness.utils.file_lock import exclusive_file_lock
++        from iterate_harness.utils.file_lock import exclusive_file_lock, sidecar_lock_path
+         from iterate_harness.utils.fs import atomic_write_text
+ 
+-        with exclusive_file_lock(path.with_name(path.name + ".lock")):
+-            atomic_write_text(path, arguments.content, encoding="utf-8")
++        with exclusive_file_lock(sidecar_lock_path(path)):
++            atomic_write_text(
++                path,
++                arguments.content,
++                encoding="utf-8",
++                create_parents=arguments.create_directories,
++            )
+         return ToolResult(output=f"Wrote {path}")
+ 
+ 
+diff --git a/harness/iterate-harness/src/iterate_harness/tools/grep_tool.py b/harness/iterate-harness/src/iterate_harness/tools/grep_tool.py
+index a5b16e62..a740b292 100644
+--- a/harness/iterate-harness/src/iterate_harness/tools/grep_tool.py
++++ b/harness/iterate-harness/src/iterate_harness/tools/grep_tool.py
+@@ -48,6 +48,18 @@ class GrepTool(BaseTool[GrepToolInput]):
+ 
+     async def execute(self, arguments: GrepToolInput, context: ToolExecutionContext) -> ToolResult:
+         root = _resolve_path(context.cwd, arguments.root) if arguments.root else context.cwd
++        if not root.exists():
++            # Say so instead of reporting "(no matches)": a typo'd root must
++            # never look like "the code isn't there", and the rg path would
++            # otherwise surface a raw FileNotFoundError from the spawn.
++            return ToolResult(
++                output=f"Search root does not exist: {root}", is_error=True
++            )
++        if not (root.is_dir() or root.is_file()):
++            return ToolResult(
++                output=f"Search root is neither a file nor a directory: {root}",
++                is_error=True,
++            )
+         if root.is_file():
+             display_base = _display_base(root, context.cwd)
+             matches = await _rg_grep_file(
+diff --git a/harness/iterate-harness/src/iterate_harness/tools/image_to_text_tool.py b/harness/iterate-harness/src/iterate_harness/tools/image_to_text_tool.py
+index f880022d..32fd3566 100644
+--- a/harness/iterate-harness/src/iterate_harness/tools/image_to_text_tool.py
++++ b/harness/iterate-harness/src/iterate_harness/tools/image_to_text_tool.py
+@@ -8,6 +8,7 @@ of the image via a separately configured vision-capable model.
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ import base64
+ import logging
+ from pathlib import Path
+@@ -17,9 +18,15 @@ from pydantic import BaseModel, Field
+ 
+ from iterate_harness.api.openai_client import OpenAICompatibleClient
+ from iterate_harness.tools.base import BaseTool, ToolExecutionContext, ToolResult
++from iterate_harness.utils.fs import is_regular_file
+ 
+ log = logging.getLogger(__name__)
+ 
++#: Upper bound for an inline image read from disk. The bytes are base64'd into
++#: the prompt (~1.33× growth), so an unbounded read turns one tool call into a
++#: context-filling, event-loop-stalling memory spike.
++MAX_IMAGE_BYTES = 5 * 1024 * 1024
++
+ # Default system prompt for image description.
+ _DEFAULT_VISION_PROMPT = (
+     "You are an image description assistant. "
+@@ -166,8 +173,28 @@ class ImageToTextTool(BaseTool[ImageToTextToolInput]):
+                 log.warning("image_to_text: image not found at %s", path)
+                 return None, None
+ 
++            # A FIFO/device/directory "exists" but reading it blocks the event
++            # loop forever (no coroutine timeout can cancel a sync read), so
++            # require a real file of a sane size before touching it.
++            if not is_regular_file(path):
++                log.warning("image_to_text: %s is not a regular file", path)
++                return None, None
++            try:
++                size = path.stat().st_size
++            except OSError as exc:
++                log.warning("image_to_text: cannot stat %s: %s", path, exc)
++                return None, None
++            if size > MAX_IMAGE_BYTES:
++                log.warning(
++                    "image_to_text: %s is %d bytes, over the %d byte limit",
++                    path,
++                    size,
++                    MAX_IMAGE_BYTES,
++                )
++                return None, None
++
+             try:
+-                raw = path.read_bytes()
++                raw = await asyncio.to_thread(path.read_bytes)
+                 data = base64.b64encode(raw).decode("ascii")
+             except OSError as exc:
+                 log.warning("image_to_text: failed to read %s: %s", path, exc)
+diff --git a/harness/iterate-harness/src/iterate_harness/tools/mcp_tool.py b/harness/iterate-harness/src/iterate_harness/tools/mcp_tool.py
+index 522da98a..e43ea0b7 100644
+--- a/harness/iterate-harness/src/iterate_harness/tools/mcp_tool.py
++++ b/harness/iterate-harness/src/iterate_harness/tools/mcp_tool.py
+@@ -11,6 +11,14 @@ from iterate_harness.mcp.client import McpClientManager, McpServerNotConnectedEr
+ from iterate_harness.mcp.types import McpToolInfo
+ from iterate_harness.tools.base import BaseTool, ToolExecutionContext, ToolResult
+ 
++#: The provider's tool-name pattern is ``^[a-zA-Z0-9_-]{1,64}$``; the adapter
++#: spends 7 characters on the ``mcp__`` prefix and the ``__`` separator.
++_TOOL_NAME_LIMIT = 64
++_TOOL_PREFIX_LEN = len("mcp__")
++_SEPARATOR_LEN = len("__")
++_MAX_SERVER_SEGMENT = 24
++_MAX_TOOL_SEGMENT = _TOOL_NAME_LIMIT - _TOOL_PREFIX_LEN - _SEPARATOR_LEN - _MAX_SERVER_SEGMENT
++
+ 
+ class McpToolAdapter(BaseTool[BaseModel]):
+     """Expose one MCP tool as a normal IterateHarness tool."""
+@@ -18,8 +26,8 @@ class McpToolAdapter(BaseTool[BaseModel]):
+     def __init__(self, manager: McpClientManager, tool_info: McpToolInfo) -> None:
+         self._manager = manager
+         self._tool_info = tool_info
+-        server_segment = _sanitize_tool_segment(tool_info.server_name)
+-        tool_segment = _sanitize_tool_segment(tool_info.name)
++        server_segment = _sanitize_tool_segment(tool_info.server_name, _MAX_SERVER_SEGMENT)
++        tool_segment = _sanitize_tool_segment(tool_info.name, _MAX_TOOL_SEGMENT)
+         self.name = f"mcp__{server_segment}__{tool_segment}"
+         self.description = tool_info.description or f"MCP tool {tool_info.name}"
+         self.input_model = _input_model_from_schema(self.name, tool_info.input_schema)
+@@ -65,10 +73,20 @@ def _input_model_from_schema(tool_name: str, schema: dict[str, object]) -> type[
+     return create_model(f"{tool_name.title().replace('-', '_')}Input", **fields)
+ 
+ 
+-def _sanitize_tool_segment(value: str) -> str:
++def _sanitize_tool_segment(value: str, max_length: int) -> str:
++    """Normalize one tool-name segment and bound its length.
++
++    The Anthropic tool-name schema is ``^[a-zA-Z0-9_-]{1,64}$``. A long MCP
++    server or tool name produced a 65+ char identifier, which the API rejects
++    with a 400 for the *whole* request — so the tool could not be called at
++    all, and the truncation keeps a long name usable (the prefix is kept,
++    which is the part that identifies the tool).
++    """
+     sanitized = re.sub(r"[^A-Za-z0-9_-]", "_", value)
+     if not sanitized:
+         return "tool"
+     if not sanitized[0].isalpha():
+-        return f"mcp_{sanitized}"
+-    return sanitized
++        sanitized = f"mcp_{sanitized}"
++    if len(sanitized) > max_length:
++        sanitized = sanitized[:max_length].rstrip("_-")
++    return sanitized or "tool"
+diff --git a/harness/iterate-harness/src/iterate_harness/tools/notebook_edit_tool.py b/harness/iterate-harness/src/iterate_harness/tools/notebook_edit_tool.py
+index ec584297..6587dfe7 100644
+--- a/harness/iterate-harness/src/iterate_harness/tools/notebook_edit_tool.py
++++ b/harness/iterate-harness/src/iterate_harness/tools/notebook_edit_tool.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ import json
+ from pathlib import Path
+ from typing import Any, Literal, cast
+@@ -9,6 +10,7 @@ from typing import Any, Literal, cast
+ from pydantic import BaseModel, Field
+ 
+ from iterate_harness.tools.base import BaseTool, ToolExecutionContext, ToolResult
++from iterate_harness.utils.fs import atomic_write_text, is_regular_file
+ 
+ 
+ class NotebookEditToolInput(BaseModel):
+@@ -46,7 +48,9 @@ class NotebookEditTool(BaseTool[NotebookEditToolInput]):
+                 return ToolResult(output=f"Sandbox: {reason}", is_error=True)
+ 
+         try:
+-            notebook = _load_notebook(path, create_if_missing=arguments.create_if_missing)
++            notebook = await asyncio.to_thread(
++                _load_notebook, path, create_if_missing=arguments.create_if_missing
++            )
+         except ValueError as exc:
+             return ToolResult(output=f"Cannot edit notebook {path}: {exc}", is_error=True)
+         if notebook is None:
+@@ -68,7 +72,12 @@ class NotebookEditTool(BaseTool[NotebookEditToolInput]):
+         cell["source"] = updated
+ 
+         path.parent.mkdir(parents=True, exist_ok=True)
+-        path.write_text(json.dumps(notebook, indent=2) + "\n", encoding="utf-8")
++        # Off the event loop: a notebook on a network/FUSE mount can block for
++        # seconds, and a blocking write inside ``async def execute`` freezes
++        # every concurrent agent, stream, and hook timer in the session.
++        await asyncio.to_thread(
++            atomic_write_text, path, json.dumps(notebook, indent=2) + "\n", encoding="utf-8"
++        )
+         return ToolResult(output=f"Updated notebook cell {arguments.cell_index} in {path}")
+ 
+ 
+@@ -81,12 +90,34 @@ def _resolve_path(base: Path, candidate: str) -> Path:
+ 
+ def _load_notebook(path: Path, *, create_if_missing: bool) -> dict[str, Any] | None:
+     if path.exists():
++        # ``is_regular_file`` first: a FIFO/device/directory at this path
++        # would make ``read_text`` block forever (or raise IsADirectoryError)
++        # inside a coroutine, where no timeout can cancel it.
++        if not is_regular_file(path):
++            raise ValueError(
++                f"not a regular file ({path}); a notebook must be an .ipynb file on disk"
++            )
+         try:
+-            return cast("dict[str, Any]", json.loads(path.read_text(encoding="utf-8")))
++            payload = json.loads(path.read_text(encoding="utf-8"))
+         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+             # A malformed notebook file must surface as a clean error response,
+             # never as an unhandled exception that aborts the query.
+             raise ValueError(f"not a valid .ipynb JSON file: {exc}") from exc
++        if not isinstance(payload, dict):
++            raise ValueError(
++                f"not a valid .ipynb file: the JSON root must be an object, got "
++                f"{type(payload).__name__}"
++            )
++        cells = payload.get("cells")
++        if not isinstance(cells, list):
++            if cells is None:
++                payload["cells"] = []
++            else:
++                raise ValueError(
++                    f"not a valid .ipynb file: 'cells' must be a list, got "
++                    f"{type(cells).__name__}"
++                )
++        return cast("dict[str, Any]", payload)
+     if not create_if_missing:
+         return None
+     return {
+diff --git a/harness/iterate-harness/src/iterate_harness/tools/task_get_tool.py b/harness/iterate-harness/src/iterate_harness/tools/task_get_tool.py
+index 99877d7d..eb42e965 100644
+--- a/harness/iterate-harness/src/iterate_harness/tools/task_get_tool.py
++++ b/harness/iterate-harness/src/iterate_harness/tools/task_get_tool.py
+@@ -30,4 +30,7 @@ class TaskGetTool(BaseTool[TaskGetToolInput]):
+         task = get_task_manager().get_task(arguments.task_id)
+         if task is None:
+             return ToolResult(output=f"No task found with ID: {arguments.task_id}", is_error=True)
+-        return ToolResult(output=str(task))
++        # Never render the raw record: its ``env`` carries the API key the task
++        # was spawned with, and this output goes into the model context and the
++        # persisted transcript.
++        return ToolResult(output=task.describe())
+diff --git a/harness/iterate-harness/src/iterate_harness/tools/todo_write_tool.py b/harness/iterate-harness/src/iterate_harness/tools/todo_write_tool.py
+index df604d72..1bebccc9 100644
+--- a/harness/iterate-harness/src/iterate_harness/tools/todo_write_tool.py
++++ b/harness/iterate-harness/src/iterate_harness/tools/todo_write_tool.py
+@@ -38,7 +38,7 @@ class TodoWriteTool(BaseTool[TodoWriteToolInput]):
+ 
+         # Serialize read-modify-write with concurrent TODO writers and swap
+         # the result in atomically (never a truncated checklist).
+-        from iterate_harness.utils.file_lock import exclusive_file_lock
++        from iterate_harness.utils.file_lock import exclusive_file_lock, sidecar_lock_path
+         from iterate_harness.utils.fs import atomic_write_text, is_regular_file
+ 
+         if path.exists() and not is_regular_file(path):
+@@ -48,7 +48,7 @@ class TodoWriteTool(BaseTool[TodoWriteToolInput]):
+             )
+ 
+         path.parent.mkdir(parents=True, exist_ok=True)
+-        with exclusive_file_lock(path.with_name(path.name + ".lock")):
++        with exclusive_file_lock(sidecar_lock_path(path)):
+             existing = path.read_text(encoding="utf-8") if path.exists() else "# TODO\n"
+ 
+             unchecked_line = f"- [ ] {arguments.item}"
+diff --git a/harness/iterate-harness/src/iterate_harness/tools/web_search_tool.py b/harness/iterate-harness/src/iterate_harness/tools/web_search_tool.py
+index f04aab1b..dc0dac8b 100644
+--- a/harness/iterate-harness/src/iterate_harness/tools/web_search_tool.py
++++ b/harness/iterate-harness/src/iterate_harness/tools/web_search_tool.py
+@@ -13,6 +13,9 @@ from iterate_harness import __version__
+ from iterate_harness.tools.base import BaseTool, ToolExecutionContext, ToolResult
+ from iterate_harness.utils.network_guard import NetworkGuardError, fetch_public_http_response
+ 
++#: Hard cap on the search result page we download (memory guard).
++MAX_SEARCH_BODY_BYTES = 2 * 1024 * 1024
++
+ 
+ class WebSearchToolInput(BaseModel):
+     """Arguments for a web search."""
+@@ -49,6 +52,9 @@ class WebSearchTool(BaseTool[WebSearchToolInput]):
+                 params={"q": arguments.query},
+                 headers={"User-Agent": f"IterateHarness/{__version__}"},
+                 timeout=20.0,
++                # Cap the download: without this a hostile or simply enormous
++                # result page is buffered in full before it is even parsed.
++                max_bytes=MAX_SEARCH_BODY_BYTES,
+             )
+             response.raise_for_status()
+         except (httpx.HTTPError, NetworkGuardError) as exc:
+@@ -83,7 +89,7 @@ def _parse_search_results(body: str, *, limit: int) -> list[dict[str, str]]:
+         body,
+         flags=re.IGNORECASE | re.DOTALL,
+     )
+-    for index, match in enumerate(anchor_matches):
++    for match in anchor_matches:
+         attrs = match.group("attrs")
+         class_match = re.search(r'class="(?P<class>[^"]+)"', attrs, flags=re.IGNORECASE)
+         if class_match is None:
+@@ -96,7 +102,11 @@ def _parse_search_results(body: str, *, limit: int) -> list[dict[str, str]]:
+             continue
+         title = _clean_html(match.group("title"))
+         url = _normalize_result_url(href_match.group("href"))
+-        snippet = snippets[index] if index < len(snippets) else ""
++        # Pair the snippet by *result* index, not by anchor index: any unrelated
++        # <a> (nav, pagination) or extra/missing snippet div would otherwise
++        # shift every snippet and hand the model misattributed text.
++        snippet_index = len(results)
++        snippet = snippets[snippet_index] if snippet_index < len(snippets) else ""
+         if title and url:
+             results.append({"title": title, "url": url, "snippet": snippet})
+         if len(results) >= limit:
+diff --git a/harness/iterate-harness/src/iterate_harness/ui/runtime.py b/harness/iterate-harness/src/iterate_harness/ui/runtime.py
+index 3e5d8142..81449103 100644
+--- a/harness/iterate-harness/src/iterate_harness/ui/runtime.py
++++ b/harness/iterate-harness/src/iterate_harness/ui/runtime.py
+@@ -300,7 +300,13 @@ async def build_runtime(
+             default_model=settings.model,
+         ),
+     )
+-    engine_max_turns = settings.max_turns if (enforce_max_turns or max_turns is not None) else None
++    # The configured cap is the default, not a CLI-only override: discarding
++    # ``settings.max_turns`` in the interactive path silently disabled the one
++    # runaway-loop guard a user can set from config, while ``/turns show``
++    # still advertised the (never enforced) value. ``enforce_max_turns`` keeps
++    # its distinct meaning: re-apply the saved cap after every run, which
++    # would otherwise undo an explicit ``/turns unlimited``.
++    engine_max_turns = max_turns if max_turns is not None else settings.max_turns
+     system_prompt_text = build_runtime_system_prompt(
+         settings,
+         cwd=cwd,
+diff --git a/harness/iterate-harness/src/iterate_harness/utils/file_lock.py b/harness/iterate-harness/src/iterate_harness/utils/file_lock.py
+index d0e1b9f6..2ae5c959 100644
+--- a/harness/iterate-harness/src/iterate_harness/utils/file_lock.py
++++ b/harness/iterate-harness/src/iterate_harness/utils/file_lock.py
+@@ -9,6 +9,7 @@ both race-free and crash-safe.
+ from __future__ import annotations
+ 
+ from contextlib import contextmanager
++import hashlib
+ import os
+ from pathlib import Path
+ from typing import Iterator
+@@ -24,6 +25,23 @@ class SwarmLockUnavailableError(SwarmLockError):
+     """Raised when file locking is unavailable on the current platform."""
+ 
+ 
++def sidecar_lock_path(target: str | Path) -> Path:
++    """Return a lock path for ``target`` that never pollutes the target's repo.
++
++    A ``<file>.lock`` sibling is the obvious choice, but a write/edit tool
++    would then leave an untracked file next to every file it touched — noise
++    in ``git status``, and a stray match for any glob over the project.
++    Hashing the *resolved absolute* target into the shared data dir keeps the
++    same cross-process mutual exclusion (every process derives the identical
++    path) while keeping the working tree clean.
++    """
++    from iterate_harness.config.paths import get_data_dir
++
++    resolved = str(Path(target).expanduser().resolve())
++    digest = hashlib.sha256(resolved.encode("utf-8", "surrogateescape")).hexdigest()[:32]
++    return get_data_dir() / "locks" / f"{digest}.lock"
++
++
+ @contextmanager
+ def exclusive_file_lock(
+     lock_path: Path,
+diff --git a/harness/iterate-harness/src/iterate_harness/utils/fs.py b/harness/iterate-harness/src/iterate_harness/utils/fs.py
+index 059ceef2..cc295247 100644
+--- a/harness/iterate-harness/src/iterate_harness/utils/fs.py
++++ b/harness/iterate-harness/src/iterate_harness/utils/fs.py
+@@ -50,7 +50,13 @@ def is_regular_file(path: str | os.PathLike[str]) -> bool:
+         return False
+ 
+ 
+-def atomic_write_bytes(path: str | os.PathLike[str], data: bytes, *, mode: int | None = None) -> None:
++def atomic_write_bytes(
++    path: str | os.PathLike[str],
++    data: bytes,
++    *,
++    mode: int | None = None,
++    create_parents: bool = True,
++) -> None:
+     """Write ``data`` to ``path`` atomically.
+ 
+     When ``mode`` is given, the final file is created with that POSIX mode
+@@ -58,9 +64,18 @@ def atomic_write_bytes(path: str | os.PathLike[str], data: bytes, *, mode: int |
+     existing file's mode is preserved; for new files the current umask
+     determines the mode, matching the historical behaviour of
+     :meth:`pathlib.Path.write_text`.
++
++    ``create_parents=False`` honours a caller's explicit "do not create
++    directories" intent instead of silently creating them, so an option like
++    the write tool's ``create_directories`` is not dead.
+     """
+     dst = Path(path)
+-    dst.parent.mkdir(parents=True, exist_ok=True)
++    if not dst.parent.is_dir():
++        if not create_parents:
++            raise FileNotFoundError(
++                2, "No such file or directory", str(dst.parent)
++            )
++        dst.parent.mkdir(parents=True, exist_ok=True)
+     target_mode = _resolve_target_mode(dst, mode)
+ 
+     fd, tmp_name = tempfile.mkstemp(
+@@ -86,9 +101,12 @@ def atomic_write_text(
+     *,
+     encoding: str = "utf-8",
+     mode: int | None = None,
++    create_parents: bool = True,
+ ) -> None:
+     """Text variant of :func:`atomic_write_bytes`."""
+-    atomic_write_bytes(path, data.encode(encoding), mode=mode)
++    atomic_write_bytes(
++        path, data.encode(encoding), mode=mode, create_parents=create_parents
++    )
+ 
+ 
+ def _resolve_target_mode(path: Path, explicit_mode: int | None) -> int:
+diff --git a/harness/iterate-harness/src/iterate_harness/utils/shell.py b/harness/iterate-harness/src/iterate_harness/utils/shell.py
+index c353b970..eb1538f7 100644
+--- a/harness/iterate-harness/src/iterate_harness/utils/shell.py
++++ b/harness/iterate-harness/src/iterate_harness/utils/shell.py
+@@ -87,8 +87,15 @@ async def create_shell_subprocess(
+     stdout: int | None = None,
+     stderr: int | None = None,
+     env: Mapping[str, str] | None = None,
++    start_new_session: bool = False,
+ ) -> asyncio.subprocess.Process:
+-    """Spawn a shell command with platform-aware shell selection and sandboxing."""
++    """Spawn a shell command with platform-aware shell selection and sandboxing.
++
++    ``start_new_session=True`` puts the child in its own process group, so the
++    caller can signal the whole tree (background task stop) instead of only the
++    direct child, and so a Ctrl-C at the terminal does not race the harness'
++    own teardown.
++    """
+     resolved_settings = settings or load_settings()
+ 
+     # Docker backend: route through docker exec
+@@ -123,6 +130,7 @@ async def create_shell_subprocess(
+             stdout=stdout,
+             stderr=stderr,
+             env=dict(env) if env is not None else None,
++            start_new_session=start_new_session,
+         )
+     except Exception:
+         remove_runtime_settings(cleanup_path) if cleanup_path is not None else None
+diff --git a/harness/iterate-harness/src/iterate_harness/web/api.py b/harness/iterate-harness/src/iterate_harness/web/api.py
+index c66fad22..98150a93 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/api.py
++++ b/harness/iterate-harness/src/iterate_harness/web/api.py
+@@ -28,6 +28,8 @@ from fastapi.staticfiles import StaticFiles
+ 
+ from . import routes as route_modules
+ from . import events as events_module
++from .run_manager import RunManagerError
++from .security import allowed_roots, set_allowed_roots
+ from iterate_harness import __version__
+ 
+ log = logging.getLogger(__name__)
+@@ -108,9 +110,27 @@ def create_app(project_root: str | Path | None = None, *, token: str | None = No
+     # Expose the resolved project root to routes via app state.
+     resolved_root = str(Path(project_root).resolve()) if project_root else ""
+     app.state.project_root = resolved_root
++    # Pin the roots the API may touch *when the app was started for a specific
++    # project*. Without the pin, every route's ``project_root`` parameter is an
++    # unrestricted selector: holding the token let a client point the console
++    # at any directory on the box (config writes, checkpoint clears, report
++    # reads, ``git worktree remove``). ``create_app()`` with no root is the
++    # embedding/test mode where every request names its own root, so it stays
++    # unpinned; ``serve()`` always passes the concrete root.
++    set_allowed_roots([resolved_root] if resolved_root else None)
++    app.state.allowed_roots = sorted(allowed_roots())
+     # Empty string means "authentication disabled"; serve() always sets it.
+     app.state.webui_token = token or ""
+ 
++    @app.exception_handler(RunManagerError)
++    async def _run_manager_error(
++        _request: Request, exc: RunManagerError
++    ) -> JSONResponse:
++        # One error contract for the whole API: the frontend reads
++        # ``detail`` for string errors, so every 4xx carries a human message
++        # the operator can act on instead of a bare "HTTP 409".
++        return JSONResponse(status_code=409, content={"detail": str(exc)})
++
+     # Protect every /api/v1 route behind the access token (when one is set).
+     @app.middleware("http")
+     async def require_access_token(
+diff --git a/harness/iterate-harness/src/iterate_harness/web/events.py b/harness/iterate-harness/src/iterate_harness/web/events.py
+index 15b8b8a9..c9fbb1dd 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/events.py
++++ b/harness/iterate-harness/src/iterate_harness/web/events.py
+@@ -32,6 +32,7 @@ from ..iterate.checkpoint import load_checkpoint
+ from ..iterate.decision_log import read_entries
+ from ._coerce import as_finite, as_float, as_int
+ from .hub import hub
++from .security import allowed_roots, root_is_allowed
+ 
+ router = APIRouter(tags=["events"])
+ 
+@@ -47,6 +48,19 @@ def _resolve_project(project_root: str) -> Path:
+     root = Path(project_root) if project_root else Path.cwd()
+     if not root.is_dir():
+         raise HTTPException(status_code=404, detail=f"Project root not found: {root}")
++    if not root.is_dir():
++        raise HTTPException(status_code=404, detail=f"Project root not found: {root}")
++    # ``project_root`` is caller-controlled, so containment inside the root is
++    # not enough on its own: without this the parameter *selects* the root, and
++    # a valid token granted read/write over any directory on the machine.
++    if not root_is_allowed(root):
++        raise HTTPException(
++            status_code=403,
++            detail=(
++                f"Project root is outside the roots this WebUI serves: {root}. "
++                f"Allowed: {', '.join(sorted(allowed_roots())) or '(none)'}"
++            ),
++        )
+     return root
+ 
+ 
+@@ -169,7 +183,10 @@ async def _event_generator(project_root: Path, stream_all: bool) -> Any:
+         # stat() calls (or mid-stream by a concurrent cleanup); re-anchor at 0
+         # rather than letting the whole SSE stream die with an OSError.
+         cursor = 0
+-    queue = await hub.subscribe()
++    # Scoped subscription: this generator reports one project, so it must only
++    # ever see that project's live events. An unscoped subscription made a tab
++    # watching project B mirror project A's run state and chat.
++    queue = await hub.subscribe(str(project_root))
+     last_flush = 0.0
+     try:
+         while True:
+diff --git a/harness/iterate-harness/src/iterate_harness/web/hub.py b/harness/iterate-harness/src/iterate_harness/web/hub.py
+index bd64d0df..f7a77f26 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/hub.py
++++ b/harness/iterate-harness/src/iterate_harness/web/hub.py
+@@ -17,10 +17,24 @@ hub must be reachable from both the route layer and the SSE generator.
+ from __future__ import annotations
+ 
+ import asyncio
++import os
+ from dataclasses import dataclass
+ from typing import Any
+ 
+ 
++def _normalize_root(project_root: str | None) -> str | None:
++    """Canonicalize a project root for hub scoping comparisons."""
++    if project_root is None:
++        return None
++    text = str(project_root).strip()
++    if not text:
++        return None
++    try:
++        return os.path.normcase(os.path.realpath(os.path.expanduser(text)))
++    except OSError:
++        return os.path.normcase(os.path.abspath(os.path.expanduser(text)))
++
++
+ @dataclass(frozen=True)
+ class HubEvent:
+     """One broadcast unit pushed to every subscribed SSE connection."""
+@@ -46,26 +60,47 @@ class ChatHub:
+     """Fan-out hub for live WebUI events."""
+ 
+     def __init__(self) -> None:
+-        self._subscribers: set[asyncio.Queue[HubEvent]] = set()
++        self._subscribers: dict[asyncio.Queue[HubEvent], str] = {}
+         self._lock = asyncio.Lock()
+ 
+-    async def subscribe(self) -> asyncio.Queue[HubEvent]:
+-        """Register a new subscriber; returns its private bounded queue."""
++    async def subscribe(self, project_root: str | None = None) -> asyncio.Queue[HubEvent]:
++        """Register a new subscriber; returns its private bounded queue.
++
++        ``project_root`` scopes the subscription. The hub is a process-global
++        singleton but a run belongs to exactly one project: without scoping, a
++        tab watching project B received project A's run-state and chat traffic,
++        flipped B's banner to "running", and auto-opened A's permission prompt
++        over B's transcript. ``None`` means "any project" (the wildcard used
++        by callers that genuinely do not know, e.g. a bare status poll).
++        """
+         queue: asyncio.Queue[HubEvent] = asyncio.Queue(maxsize=_QUEUE_CAP)
++        scope = _normalize_root(project_root)
+         async with self._lock:
+-            self._subscribers.add(queue)
++            self._subscribers[queue] = scope or ""
+         return queue
+ 
+     async def unsubscribe(self, queue: asyncio.Queue[HubEvent]) -> None:
+         """Drop a subscriber (called when the SSE connection closes)."""
+         async with self._lock:
+-            self._subscribers.discard(queue)
++            self._subscribers.pop(queue, None)
++
++    async def publish(
++        self, type: str, data: dict[str, Any], *, project_root: str | None = None
++    ) -> None:
++        """Broadcast one event to matching subscribers (never raises).
+ 
+-    async def publish(self, type: str, data: dict[str, Any]) -> None:
+-        """Broadcast one event to every subscriber (never raises)."""
++        Events published without a ``project_root`` reach every subscriber
++        (process-level notices); events carrying one reach only the subscribers
++        scoped to that project (or to the wildcard).
++        """
+         event = HubEvent(type=type, data=data)
++        scope = _normalize_root(project_root)
+         async with self._lock:
+-            subscribers = list(self._subscribers)
++            subscribers = [
++                queue
++                for queue, queue_scope in self._subscribers.items()
++                if scope is None or not queue_scope or queue_scope == scope
++            ]
+         for queue in subscribers:
+             try:
+                 queue.put_nowait(event)
+diff --git a/harness/iterate-harness/src/iterate_harness/web/routes/chat.py b/harness/iterate-harness/src/iterate_harness/web/routes/chat.py
+index 6999817a..2095c076 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/routes/chat.py
++++ b/harness/iterate-harness/src/iterate_harness/web/routes/chat.py
+@@ -24,6 +24,7 @@ from typing import Any
+ from fastapi import APIRouter, HTTPException, Query, Request
+ 
+ from ..run_manager import RunManagerError, run_manager
++from ..security import allowed_roots, root_is_allowed
+ from ..schemas import (
+     ChatMessage,
+     ChatRunStatus,
+@@ -46,6 +47,19 @@ def _resolve_project(request: Request, project_root: str) -> str:
+     root = Path(resolved)
+     if not root.is_dir():
+         raise HTTPException(status_code=404, detail=f"Project root not found: {root}")
++    if not root.is_dir():
++        raise HTTPException(status_code=404, detail=f"Project root not found: {root}")
++    # ``project_root`` is caller-controlled, so containment inside the root is
++    # not enough on its own: without this the parameter *selects* the root, and
++    # a valid token granted read/write over any directory on the machine.
++    if not root_is_allowed(root):
++        raise HTTPException(
++            status_code=403,
++            detail=(
++                f"Project root is outside the roots this WebUI serves: {root}. "
++                f"Allowed: {', '.join(sorted(allowed_roots())) or '(none)'}"
++            ),
++        )
+     return str(root.resolve())
+ 
+ 
+diff --git a/harness/iterate-harness/src/iterate_harness/web/routes/checkpoints.py b/harness/iterate-harness/src/iterate_harness/web/routes/checkpoints.py
+index 12375630..02d7d457 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/routes/checkpoints.py
++++ b/harness/iterate-harness/src/iterate_harness/web/routes/checkpoints.py
+@@ -18,7 +18,7 @@ from ...iterate.checkpoint import load_checkpoint
+ from ...iterate.ci_report import latest_report_entry
+ from ...iterate.decision_log import read_entries
+ from ...iterate.last_state import summarize_last_run
+-from ..security import AuditLog
++from ..security import AuditLog, allowed_roots, root_is_allowed
+ from .._coerce import as_int
+ from ..schemas import CheckpointView, OperationResult
+ 
+@@ -29,6 +29,17 @@ def _resolve_project(project_root: str) -> Path:
+     root = Path(project_root) if project_root else Path.cwd()
+     if not root.is_dir():
+         raise HTTPException(status_code=404, detail=f"Project root not found: {root}")
++    # ``project_root`` is caller-controlled, so containment inside the root is
++    # not enough on its own: without this the parameter *selects* the root, and
++    # a valid token granted read/write over any directory on the machine.
++    if not root_is_allowed(root):
++        raise HTTPException(
++            status_code=403,
++            detail=(
++                f"Project root is outside the roots this WebUI serves: {root}. "
++                f"Allowed: {', '.join(sorted(allowed_roots())) or '(none)'}"
++            ),
++        )
+     return root
+ 
+ 
+diff --git a/harness/iterate-harness/src/iterate_harness/web/routes/config.py b/harness/iterate-harness/src/iterate_harness/web/routes/config.py
+index f28e58f4..a57ed125 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/routes/config.py
++++ b/harness/iterate-harness/src/iterate_harness/web/routes/config.py
+@@ -22,7 +22,7 @@ from ...iterate.config_loader import (
+     load_effective_config,
+     validate_config,
+ )
+-from ..security import AuditLog, REDACTION_PREFIX, redact_mapping
++from ..security import AuditLog, REDACTION_PREFIX, redact_mapping, allowed_roots, root_is_allowed
+ from ..schemas import ConfigView, OperationResult
+ 
+ router = APIRouter(tags=["config"])
+@@ -84,6 +84,17 @@ def _resolve_project(project_root: str) -> Path:
+     root = Path(project_root) if project_root else Path.cwd()
+     if not root.is_dir():
+         raise HTTPException(status_code=404, detail=f"Project root not found: {root}")
++    # ``project_root`` is caller-controlled, so containment inside the root is
++    # not enough on its own: without this the parameter *selects* the root, and
++    # a valid token granted read/write over any directory on the machine.
++    if not root_is_allowed(root):
++        raise HTTPException(
++            status_code=403,
++            detail=(
++                f"Project root is outside the roots this WebUI serves: {root}. "
++                f"Allowed: {', '.join(sorted(allowed_roots())) or '(none)'}"
++            ),
++        )
+     return root
+ 
+ 
+diff --git a/harness/iterate-harness/src/iterate_harness/web/routes/reports.py b/harness/iterate-harness/src/iterate_harness/web/routes/reports.py
+index a48eb790..d8ee53ef 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/routes/reports.py
++++ b/harness/iterate-harness/src/iterate_harness/web/routes/reports.py
+@@ -14,6 +14,7 @@ from pathlib import Path
+ 
+ from fastapi import APIRouter, HTTPException
+ 
++from ..security import allowed_roots, root_is_allowed
+ from ..schemas import ReportView
+ 
+ log = logging.getLogger(__name__)
+@@ -28,6 +29,17 @@ def _resolve_project(project_root: str) -> Path:
+     root = Path(project_root) if project_root else Path.cwd()
+     if not root.is_dir():
+         raise HTTPException(status_code=404, detail=f"Project root not found: {root}")
++    # ``project_root`` is caller-controlled, so containment inside the root is
++    # not enough on its own: without this the parameter *selects* the root, and
++    # a valid token granted read/write over any directory on the machine.
++    if not root_is_allowed(root):
++        raise HTTPException(
++            status_code=403,
++            detail=(
++                f"Project root is outside the roots this WebUI serves: {root}. "
++                f"Allowed: {', '.join(sorted(allowed_roots())) or '(none)'}"
++            ),
++        )
+     return root
+ 
+ 
+diff --git a/harness/iterate-harness/src/iterate_harness/web/routes/runs.py b/harness/iterate-harness/src/iterate_harness/web/routes/runs.py
+index d5aa4937..86a66ba4 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/routes/runs.py
++++ b/harness/iterate-harness/src/iterate_harness/web/routes/runs.py
+@@ -22,7 +22,7 @@ from ..schemas import (
+     RunSummary,
+     TimelineEntry,
+ )
+-from ..security import AuditLog
++from ..security import AuditLog, allowed_roots, root_is_allowed
+ 
+ router = APIRouter(tags=["runs"])
+ 
+@@ -37,6 +37,17 @@ def _resolve_project(project_root: str) -> Path:
+     root = Path(project_root) if project_root else Path.cwd()
+     if not root.is_dir():
+         raise HTTPException(status_code=404, detail=f"Project root not found: {root}")
++    # ``project_root`` is caller-controlled, so containment inside the root is
++    # not enough on its own: without this the parameter *selects* the root, and
++    # a valid token granted read/write over any directory on the machine.
++    if not root_is_allowed(root):
++        raise HTTPException(
++            status_code=403,
++            detail=(
++                f"Project root is outside the roots this WebUI serves: {root}. "
++                f"Allowed: {', '.join(sorted(allowed_roots())) or '(none)'}"
++            ),
++        )
+     return root
+ 
+ 
+@@ -133,8 +144,12 @@ def get_findings(
+ ) -> dict[str, Any]:
+     """Findings table: gathered from review_result + report entries.
+ 
+-    Returns ``{"findings": [...], "total": n, "page": m}``. Filters on
+-    ``severity`` / ``dimension`` are exact-match on the finding fields.
++    Returns ``{"findings": [...], "total": n, "returned": m, "truncated": b}``.
++    Filters on ``severity`` / ``dimension`` are exact-match on the finding
++    fields. ``truncated`` is what let the UI hide the fact that a page was
++    only the first ``limit`` rows: the header advertised the *unpaginated*
++    total while the pager could only ever page through the first 500, so
++    findings beyond that were invisible and silently untriaged.
+     """
+     entries = read_entries(_resolve_project(project_root))
+     findings: list[dict[str, Any]] = []
+@@ -173,7 +188,13 @@ def get_findings(
+ 
+     total = len(findings)
+     page = findings[offset:offset + limit]
+-    return {"findings": page, "total": total, "page": len(page)}
++    return {
++        "findings": page,
++        "total": total,
++        "returned": len(page),
++        "offset": offset,
++        "truncated": offset + len(page) < total,
++    }
+ 
+ 
+ @router.get("/runs/report", response_model=dict[str, Any])
+diff --git a/harness/iterate-harness/src/iterate_harness/web/routes/status.py b/harness/iterate-harness/src/iterate_harness/web/routes/status.py
+index 7c984abc..c160559d 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/routes/status.py
++++ b/harness/iterate-harness/src/iterate_harness/web/routes/status.py
+@@ -18,7 +18,7 @@ from ...iterate.config_loader import load_effective_config
+ from ...iterate.decision_log import DecisionLogEntry, read_entries
+ from ...iterate.last_state import summarize_last_run
+ from .._coerce import as_finite, as_float, as_int, as_list
+-from ..security import read_audit_entries
++from ..security import allowed_roots, read_audit_entries, root_is_allowed
+ from ..schemas import StatusResponse
+ 
+ router = APIRouter(tags=["status"])
+@@ -144,6 +144,19 @@ def get_status(project_root: str = "") -> StatusResponse:
+     root = Path(project_root) if project_root else Path.cwd()
+     if not root.is_dir():
+         raise HTTPException(status_code=404, detail=f"Project root not found: {root}")
++    if not root.is_dir():
++        raise HTTPException(status_code=404, detail=f"Project root not found: {root}")
++    # ``project_root`` is caller-controlled, so containment inside the root is
++    # not enough on its own: without this the parameter *selects* the root, and
++    # a valid token granted read/write over any directory on the machine.
++    if not root_is_allowed(root):
++        raise HTTPException(
++            status_code=403,
++            detail=(
++                f"Project root is outside the roots this WebUI serves: {root}. "
++                f"Allowed: {', '.join(sorted(allowed_roots())) or '(none)'}"
++            ),
++        )
+ 
+     entries = read_entries(root)
+     last_run = summarize_last_run(str(root))
+diff --git a/harness/iterate-harness/src/iterate_harness/web/routes/workspaces.py b/harness/iterate-harness/src/iterate_harness/web/routes/workspaces.py
+index 8c7ff9d5..8206fa02 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/routes/workspaces.py
++++ b/harness/iterate-harness/src/iterate_harness/web/routes/workspaces.py
+@@ -16,7 +16,7 @@ from typing import Any
+ 
+ from fastapi import APIRouter, HTTPException
+ 
+-from ..security import AuditLog
++from ..security import AuditLog, allowed_roots, root_is_allowed
+ from ..schemas import OperationResult, WorkspaceRemoveRequest, WorkspaceView
+ 
+ router = APIRouter(tags=["workspaces"])
+@@ -26,6 +26,17 @@ def _resolve_project(project_root: str) -> Path:
+     root = Path(project_root) if project_root else Path.cwd()
+     if not root.is_dir():
+         raise HTTPException(status_code=404, detail=f"Project root not found: {root}")
++    # ``project_root`` is caller-controlled, so containment inside the root is
++    # not enough on its own: without this the parameter *selects* the root, and
++    # a valid token granted read/write over any directory on the machine.
++    if not root_is_allowed(root):
++        raise HTTPException(
++            status_code=403,
++            detail=(
++                f"Project root is outside the roots this WebUI serves: {root}. "
++                f"Allowed: {', '.join(sorted(allowed_roots())) or '(none)'}"
++            ),
++        )
+     return root
+ 
+ 
+diff --git a/harness/iterate-harness/src/iterate_harness/web/run_manager.py b/harness/iterate-harness/src/iterate_harness/web/run_manager.py
+index b8a6e2cb..65ad34aa 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/run_manager.py
++++ b/harness/iterate-harness/src/iterate_harness/web/run_manager.py
+@@ -112,6 +112,18 @@ def _has_ascii_marker(text: str, markers: frozenset[str]) -> bool:
+     return re.search(rf"\b(?:{needle})\b", text, re.IGNORECASE) is not None
+ 
+ 
++#: ASCII idioms that *open* with a negation word but mean approval. ``no
++#: problem, go ahead`` is an approval; without this carve-out the deny markers
++#: ``no`` / ``not`` matched it, the harness refused the write, and the UI showed
++#: nothing — a denial the user never gave. The CJK equivalent (没问题 / 没关系)
++#: is handled by :data:`_APPROVAL_IDIOM_STARTING_WITH_NEGATION`.
++_APPROVAL_IDIOM_STARTING_WITH_ASCII_NEGATION = re.compile(
++    r"\b(?:no|not)\s+(?:an?\s+|any\s+)?(?:problem|issues?|problematic|worries|"
++    r"worried|big\s+deal|deal)\b",
++    re.IGNORECASE,
++)
++
++
+ def _has_cjk_marker(text: str, markers: frozenset[str]) -> bool:
+     """True if any CJK marker appears as a substring in ``text``."""
+     return any(m in text for m in markers if not m.isascii())
+@@ -489,7 +501,7 @@ class RunManager:
+             if still_owner_task:
+                 try:
+                     await asyncio.shield(
+-                        hub.publish(
++                        self._publish_hub(
+                             "run-state",
+                             {"state": "stopped", "message": self.last_message or "iterate 循环已结束"},
+                         )
+@@ -532,7 +544,7 @@ class RunManager:
+                 + (" — 已收敛" if event.converged else "")
+             )
+             await self._publish_chat("system", summary, kind="progress")
+-            await hub.publish(
++            await self._publish_hub(
+                 "progress-update",
+                 {
+                     "round": event.round,
+@@ -588,7 +600,7 @@ class RunManager:
+         await self._publish_chat(
+             "assistant", f"请求权限：{tool_name} — {reason}", kind="permission"
+         )
+-        await hub.publish(
++        await self._publish_hub(
+             "run-state",
+             {
+                 "state": "paused",
+@@ -601,6 +613,16 @@ class RunManager:
+             return await asyncio.wait_for(future, timeout=_PERMISSION_TIMEOUT)
+         except asyncio.TimeoutError:
+             log.warning("permission request %s timed out; denying", request_id)
++            # Say so. A silently auto-denied permission is indistinguishable
++            # from the user having said "no": the pending buttons vanish, the
++            # card flips back to 运行中, and the refusal is attributed to
++            # someone who never refused. The question/select twins already
++            # publish a notice here.
++            await self._publish_chat(
++                "system",
++                f"权限请求超时未答复（{_PERMISSION_TIMEOUT:.0f}s），已按拒绝继续。",
++                kind="error",
++            )
+             return False
+         finally:
+             async with self._lock:
+@@ -611,7 +633,7 @@ class RunManager:
+                 if not self._stopping:
+                     self.state = "running"
+             if not self._stopping:
+-                await hub.publish("run-state", {"state": "running", "waitingFor": "none"})
++                await self._publish_hub("run-state", {"state": "running", "waitingFor": "none"})
+ 
+     async def _ask_user_prompt(self, question: str) -> str:
+         request_id = uuid4().hex
+@@ -627,7 +649,7 @@ class RunManager:
+             self.question = question
+             self.state = "paused"
+         await self._publish_chat("assistant", question, kind="question")
+-        await hub.publish(
++        await self._publish_hub(
+             "run-state", {"state": "paused", "waitingFor": "user_prompt", "question": question}
+         )
+         try:
+@@ -656,7 +678,7 @@ class RunManager:
+                 if not self._stopping:
+                     self.state = "running"
+             if not self._stopping:
+-                await hub.publish("run-state", {"state": "running", "waitingFor": "none"})
++                await self._publish_hub("run-state", {"state": "running", "waitingFor": "none"})
+ 
+     async def _ask_user_select(self, title: str, options: list[dict[str, Any]]) -> str:
+         # A stop request while running resolves here: the engine reaches the
+@@ -675,7 +697,7 @@ class RunManager:
+             self.options = options
+             self.state = "paused"
+         await self._publish_chat("assistant", title, kind="select")
+-        await hub.publish(
++        await self._publish_hub(
+             "run-state",
+             {
+                 "state": "paused",
+@@ -712,7 +734,7 @@ class RunManager:
+                 if not self._stopping:
+                     self.state = "running"
+             if not self._stopping:
+-                await hub.publish("run-state", {"state": "running", "waitingFor": "none"})
++                await self._publish_hub("run-state", {"state": "running", "waitingFor": "none"})
+ 
+     # ------------------------------------------------------------------
+     # Control operations
+@@ -729,7 +751,15 @@ class RunManager:
+             if not callable(pause_requested):
+                 raise RunManagerError("当前运行不支持暂停")
+             pause_requested()
++            # Publish the pending transition so the badge and the control
++            # buttons react immediately; the engine confirms with
++            # ``paused`` once the round boundary is reached.
++            self.state = "pausing"
+             self.last_message = "已请求暂停，将在下一轮边界生效"
++        await self._publish_hub(
++            "run-state",
++            {"state": "pausing", "message": "已请求暂停，将在下一轮边界生效"},
++        )
+         await self._publish_chat("system", "已请求暂停，将在下一轮边界生效", kind="status")
+         if self.project_root:
+             AuditLog(self.project_root).record("run.pause", self.run_id)
+@@ -755,13 +785,28 @@ class RunManager:
+ 
+     async def _stop(self) -> dict[str, Any]:
+         async with self._lock:
++            task = self._task
++            has_live_task = task is not None and not task.done()
++            # Nothing to stop. Returning ok here told the operator the stop was
++            # accepted and left `last_message = "正在停止…"` pinned for the rest
++            # of the session, so the status card read "空闲 / 正在停止…" forever.
++            # An intervention channel must report the truth: say there is no
++            # run, and leave no state behind.
++            if not has_live_task and not self._request_registry:
++                if self.state not in ("starting", "running", "paused", "pausing", "stopping"):
++                    raise RunManagerError("当前没有运行中的循环，无需停止")
+             # Skip already-resolved futures so a repeated stop click returns
+             # ok instead of raising InvalidStateError → 500.
+             pending = [f for f in self._request_registry.values() if not f.done()]
+             waiting = self.waiting_for
+             self._stopping = True
+             self._stopping_by = self.run_id
++            # "stopping" until the task actually exits (or the pending request
++            # resolves). Without it the card showed "运行中" while the run was
++            # already being torn down.
++            self.state = "stopping"
+             self.last_message = "正在停止…"
++        await self._publish_hub("run-state", {"state": "stopping", "message": "正在停止…"})
+         if pending:
+             if waiting == "user_select":
+                 try:
+@@ -850,7 +895,15 @@ class RunManager:
+         if normalized in _DENY_WORDS:
+             return False
+ 
+-        # 2. Check for denial markers first — a single explicit negation wins
++        # 2. An idiomatic approval that merely opens with "no"/"not" ("no
++        # problem", "not a problem") must not be read as a negation; strip the
++        # idiom before any marker check so both halves are judged on merit
++        # ("no problem, but do not touch the tests" still denies).
++        idiom = _APPROVAL_IDIOM_STARTING_WITH_ASCII_NEGATION.sub(" ", normalized)
++        if idiom.strip():
++            normalized = idiom
++
++        # 3. Check for denial markers first — a single explicit negation wins
+         # over any approval mention. ASCII deny words ("no", "not", "never")
+         # must match as whole words so ordinary words like "notebook" or
+         # "another" are never misread as denials (design §18.3 UX).
+@@ -859,7 +912,7 @@ class RunManager:
+         ):
+             return False
+ 
+-        # 3. Check for Chinese negation prefixes directly negating an approval
++        # 4. Check for Chinese negation prefixes directly negating an approval
+         # word. "不同意" / "不批准" → denial. But idiomatic approvals that
+         # merely contain a negation character ("没问题" / "没关系" = "no
+         # problem") must be left to the approval check below instead of being
+@@ -880,14 +933,14 @@ class RunManager:
+         if any(_cjk_negation_before_approval(word) for word in words):
+             return False
+ 
+-        # 4. Check for any approval marker. ASCII approval words must match as
++        # 5. Check for any approval marker. ASCII approval words must match as
+         # whole words too, so e.g. "no approval" does not count as approval.
+         if _has_ascii_marker(normalized, _APPROVE_MARKERS) or _has_cjk_marker(
+             normalized, _APPROVE_MARKERS
+         ):
+             return True
+ 
+-        # 5. Default: no clear signal → safer to deny.
++        # 6. Default: no clear signal → safer to deny.
+         return False
+ 
+     def _build_kickoff(
+@@ -941,12 +994,24 @@ class RunManager:
+         if text:
+             await self._publish_chat("assistant", text, kind="text")
+ 
++    async def _publish_hub(
++        self, type: str, data: dict[str, Any], *, project_root: str | None = None
++    ) -> None:
++        """Publish one event, scoped to a project root.
++
++        Every publish goes through here so a tab watching another project can
++        never receive this run's run-state / chat / progress traffic. The root
++        defaults to the one this run belongs to.
++        """
++        scope = project_root if project_root is not None else (self.project_root or None)
++        await hub.publish(type, data, project_root=scope)
++
+     async def _set_state(self, state: RunState, *, message: str = "") -> None:
+         async with self._lock:
+             self.state = state
+             if message:
+                 self.last_message = message
+-        await hub.publish("run-state", {"state": state, "message": message})
++        await self._publish_hub("run-state", {"state": state, "message": message})
+ 
+     async def _publish_chat(
+         self, role: str, content: str, kind: str = "text"
+@@ -964,7 +1029,7 @@ class RunManager:
+                 await asyncio.to_thread(self._append_chat_entry, path, entry)
+             except OSError as exc:
+                 log.warning("web chat history write failed: %s", exc)
+-        await hub.publish("chat-message", entry)
++        await self._publish_hub("chat-message", entry)
+         return entry
+ 
+     @staticmethod
+@@ -978,7 +1043,7 @@ class RunManager:
+ 
+     async def _publish_tool(self, content: str) -> None:
+         # Live tool activity is broadcast but never persisted (ephemeral).
+-        await hub.publish(
++        await self._publish_hub(
+             "chat-message",
+             {
+                 "id": uuid4().hex,
+diff --git a/harness/iterate-harness/src/iterate_harness/web/schemas.py b/harness/iterate-harness/src/iterate_harness/web/schemas.py
+index 95258b28..52d54b8d 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/schemas.py
++++ b/harness/iterate-harness/src/iterate_harness/web/schemas.py
+@@ -16,7 +16,15 @@ from pydantic import BaseModel, Field
+ OperationStatus = Literal["ok", "conflict", "error"]
+ 
+ #: Live iterate loop states (design §18.3 run state machine).
+-RunState = Literal["idle", "starting", "running", "paused", "stopped"]
++#:
++#: ``pausing`` / ``stopping`` are the *pending-transition* states. A pause or a
++#: stop only takes effect at the next round boundary or task-cancel, which can
++#: be minutes away; without a state for the request, the badge kept reading
++#: "运行中" after the operator clicked, and the answer to "did my click
++#: register?" was a toast that vanished in three seconds.
++RunState = Literal[
++    "idle", "starting", "running", "paused", "pausing", "stopping", "stopped"
++]
+ 
+ #: What kind of user input the loop is currently waiting for.
+ WaitingKind = Literal["none", "user_prompt", "user_select", "permission"]
+diff --git a/harness/iterate-harness/src/iterate_harness/web/security.py b/harness/iterate-harness/src/iterate_harness/web/security.py
+index 22244cba..6d4e9e9e 100644
+--- a/harness/iterate-harness/src/iterate_harness/web/security.py
++++ b/harness/iterate-harness/src/iterate_harness/web/security.py
+@@ -20,6 +20,7 @@ import ipaddress
+ import json
+ import logging
+ import os
++import re
+ from datetime import datetime, timezone
+ from pathlib import Path
+ from typing import Any
+@@ -36,8 +37,18 @@ _LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+ AUDIT_DIR = ".iterate"
+ AUDIT_FILE = "web-audit.jsonl"
+ 
+-#: Prefixes a value must not carry for it to be considered a secret.
+-_SECRET_SUFFIXES = ("key", "token", "secret", "password", "credential")
++#: Key *words* that mark a value as a credential. Matched on token boundaries
++#: (underscore / camelCase / dot), not as a raw substring: the previous
++#: ``"key" in lowered`` test redacted ``tokenBudget``, ``maxTokens``,
++#: ``keyword_filters`` and even ``monkey``, so a user's non-secret YAML came
++#: back masked in the config editor and in any copy of it.
++_SECRET_WORDS = ("key", "token", "secret", "password", "passwd", "credential", "apikey")
++
++#: A key is a credential when any of its words matches a secret word.
++_SECRET_KEY_PATTERN = re.compile(
++    r"(?:^|[^a-z0-9])(" + "|".join(_SECRET_WORDS) + r")s?(?:[^a-z0-9]|$)",
++    re.IGNORECASE,
++)
+ 
+ #: Prefix produced by :func:`redact_secret` for redacted credential values.
+ #: The config write-back restores the original value whenever it sees this
+@@ -133,6 +144,68 @@ def resolve_within(base: str | Path, candidate: str, *parts: str) -> Path:
+     return resolved
+ 
+ 
++#: Roots the WebUI is allowed to read/write, populated by
++#: :func:`iterate_harness.web.api.create_app` from the ``project_root`` the
++#: server was started with. ``None`` means "not pinned" (any existing
++#: directory), which is only the case when the app is embedded without a
++#: fixed project — a token in hand then grants read/write over the whole
++#: filesystem, since every route takes ``project_root`` as a parameter and
++#: ``resolve_within`` only guards traversal *inside* the chosen root.
++_ALLOWED_ROOTS: set[str] = set()
++#: Escape hatch: opt back out of root pinning (embedding / tooling).
++ALLOW_ANY_ROOT_ENV = "ITERATE_HARNESS_WEBUI_ALLOW_ANY_ROOT"
++
++
++def set_allowed_roots(roots: list[str | Path] | None) -> None:
++    """Pin the set of project roots the API may operate on."""
++    if not roots:
++        _ALLOWED_ROOTS.clear()
++        return
++    _ALLOWED_ROOTS.clear()
++    for root in roots:
++        try:
++            _ALLOWED_ROOTS.add(str(Path(root).resolve()))
++        except (OSError, RuntimeError):  # pragma: no cover - exotic paths
++            continue
++
++
++def allowed_roots() -> frozenset[str]:
++    """Return the pinned roots (empty = unpinned)."""
++    return frozenset(_ALLOWED_ROOTS)
++
++
++def root_is_allowed(root: Path) -> bool:
++    """True when ``root`` may be operated on by the WebUI."""
++    if not _ALLOWED_ROOTS:
++        return True
++    if os.environ.get(ALLOW_ANY_ROOT_ENV) == "1":
++        return True
++    try:
++        resolved = str(root.resolve())
++    except (OSError, RuntimeError):  # pragma: no cover - exotic paths
++        resolved = str(root)
++    if resolved in _ALLOWED_ROOTS:
++        return True
++    # Allow a subdirectory (a worktree of the configured root) but never a
++    # sibling, a parent, or a symlink that escapes.
++    return any(
++        resolved == base or resolved.startswith(base + os.sep)
++        for base in _ALLOWED_ROOTS
++    )
++
++
++def _is_secret_key(key: str) -> bool:
++    """True when ``key`` names a credential (word-boundary match).
++
++    Camel case is normalized first so ``apiKey`` / ``maxTokens`` are judged on
++    their words: ``apiKey`` is a secret, ``maxTokens`` is a budget.
++    """
++    if not key:
++        return False
++    normalized = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
++    return _SECRET_KEY_PATTERN.search(normalized) is not None
++
++
+ def redact_secret(key: str, value: Any) -> Any:
+     """Return a safe-to-echo representation of a config value.
+ 
+@@ -142,8 +215,7 @@ def redact_secret(key: str, value: Any) -> Any:
+     its ``<redacted:`` prefix so the config write-back restores the original
+     value when the (redacted) editor saves.
+     """
+-    lowered = (key or "").lower()
+-    if any(suffix in lowered for suffix in _SECRET_SUFFIXES) and isinstance(value, str):
++    if _is_secret_key(key) and isinstance(value, str):
+         if not value:
+             return ""
+         return "<redacted:redacted>"
+diff --git a/iterate_cli/__init__.py b/iterate_cli/__init__.py
+index c2247eba..3579fdb0 100644
+--- a/iterate_cli/__init__.py
++++ b/iterate_cli/__init__.py
+@@ -1,3 +1,3 @@
+ """iterate CLI — onboarding and project knowledge management for iterate skill."""
+ 
+-__version__ = "3.4.3"
++__version__ = "3.4.4"
+diff --git a/iterate_cli/cli.py b/iterate_cli/cli.py
+index 47854797..6767b513 100644
+--- a/iterate_cli/cli.py
++++ b/iterate_cli/cli.py
+@@ -1614,15 +1614,17 @@ def _report_update_outcome(
+         return 0
+ 
+     if outcome.assistants_unknown:
++        # List the real registry, not `assistants_updated`: run_update returns
++        # *before* updating anything when a name is unknown, so
++        # `assistants_updated` was always empty here and the user was pointed at
++        # `--help` instead of the very list they needed.
++        import iterate_cli.updater as _updater_registry
++
+         tui.error(
+             f"{title_prefix}Unknown assistant name(s): "
+             f"{', '.join(sorted(outcome.assistants_unknown))}. "
+             "Valid assistants: "
+-            + (
+-                ", ".join(sorted(outcome.assistants_updated))
+-                if outcome.assistants_updated
+-                else "see `iterate update --help`"
+-            )
++            + ", ".join(sorted(_updater_registry.ASSISTANT_SKILL_DIRS))
+             + "."
+         )
+         return 1
+@@ -1688,9 +1690,14 @@ def _cmd_update(
+         return 2
+ 
+     if check_only:
++        # Forward `assistants` here too: dropping it meant a mistyped name
++        # (e.g. `--assistants cluade`) exited 0 on --check while the very same
++        # typo is a hard error on the apply path, so `outcome.assistants_unknown`
++        # in the return expression below was unreachable.
+         outcome = updater_mod.run_update(
+             project_root=project_root,
+             check_only=True,
++            assistants=assistants,
+         )
+         if json_output:
+             print(json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2))
+diff --git a/iterate_cli/configcmd.py b/iterate_cli/configcmd.py
+index 73205a70..f85e6960 100644
+--- a/iterate_cli/configcmd.py
++++ b/iterate_cli/configcmd.py
+@@ -306,7 +306,11 @@ def run_config_get(
+         if json_output:
+             # Key always the canonical flat name, even when the user typed
+             # the dotted alias, so JSON consumers can map it back reliably.
+-            print(json.dumps({spec.name: value}, ensure_ascii=False))
++            # ``default=str`` is required, not cosmetic: PyYAML resolves an
++            # unquoted ISO date (``goal: 2024-06-01``) to a datetime.date, and
++            # json.dumps raises TypeError on it. `--json` promises a parseable
++            # object, so a date-typed scalar must serialize, not traceback.
++            print(json.dumps({spec.name: value}, ensure_ascii=False, default=str))
+         else:
+             print(_format_value(value))
+         return 0
+@@ -343,6 +347,7 @@ def run_config_get(
+             json.dumps(
+                 {name: _read(spec) for name, spec in SETTABLE_KEYS.items()},
+                 ensure_ascii=False,
++                default=str,
+             )
+         )
+         return 0
+@@ -458,7 +463,7 @@ def run_config_set(
+ 
+     if json_output:
+         # Keep stdout clean for scripts/CI: only the JSON confirmation object.
+-        print(json.dumps({"key": key, "value": parsed}, ensure_ascii=False))
++        print(json.dumps({"key": key, "value": parsed}, ensure_ascii=False, default=str))
+         return 0
+     tui.success(f"{key} set to {_format_value(parsed)}.")
+     tui.hint(f"Backup written to {backup_path.name}.", indent=2)
+diff --git a/iterate_cli/generator.py b/iterate_cli/generator.py
+index 4d5e41e9..d4bf438f 100644
+--- a/iterate_cli/generator.py
++++ b/iterate_cli/generator.py
+@@ -528,7 +528,12 @@ def generate_refreshed_md(data: OnboardingData, existing_md: str) -> str:
+             "`iterate reonboard` to regenerate the file."
+         )
+     e_start = existing_md.find(USER_START_MARKER)
+-    e_end = existing_md.find(USER_END_MARKER)
++    # Take the LAST occurrence of the end marker: a user-owned section that
++    # itself contains a literal USER_END_MARKER string (it is allowed to own
++    # arbitrary text) must keep its own trailing marker as the boundary,
++    # otherwise the tail of the user block is mis-attributed to generated
++    # content. Mirrors ``_replace_user_owned_section`` which uses rfind.
++    e_end = existing_md.rfind(USER_END_MARKER)
+ 
+     # Generate fresh content with default user section, reusing the previous
+     # completion timestamp so an unchanged refresh is a byte-for-byte no-op.
+diff --git a/iterate_cli/personalize.py b/iterate_cli/personalize.py
+index 6c97eb82..a496d9ca 100644
+--- a/iterate_cli/personalize.py
++++ b/iterate_cli/personalize.py
+@@ -98,7 +98,14 @@ KNOWN_SAFE_COMMAND_PREFIXES: tuple[str, ...] = (
+     "ruff", "flake8", "pylint", "mypy", "bandit",
+     "black", "isort", "pyupgrade",
+     "coverage", "pytest-cov", "pip-audit",
+-    "npm", "pnpm", "yarn", "npx",
++    # NOTE: `npx` is deliberately absent. `npx <pkg>` (and `npm exec <pkg>`,
++    # which is the same verb) downloads and runs a package from the npm
++    # registry, so allowing it lets a committed/drift-polluted config run
++    # arbitrary remote code under `subprocess.run(..., shell=True)` in CI or on
++    # a teammate's machine — the exact outcome the allowlist exists to prevent.
++    # Subcommands that run *local* repo scripts (`npm run build`, `npm test`)
++    # stay allowed; see ``_REMOTE_EXEC_VERBS``.
++    "npm", "pnpm", "yarn",
+     "tsc", "eslint", "prettier", "jest", "vitest", "ava", "mocha",
+     "swift", "swiftc", "xcodebuild", "swift test",
+     "cargo", "rustc",
+@@ -167,12 +174,34 @@ def _operator_extra_prefixes() -> tuple[str, ...]:
+     return tuple(dict.fromkeys(safe))
+ 
+ 
++#: Subcommands of an allowlisted JS package manager that download and execute
++#: code from a remote registry rather than running something already in the
++#: repo. ``npm exec``/``npx``, ``pnpm dlx`` and ``yarn dlx`` all fetch the named
++#: package and run its binary, so they are equivalent to ``curl … | sh`` and
++#: are refused even though their parent binary is allowlisted. Only the verb
++#: matters, so ``npm exec`` is caught whatever flags follow it.
++_REMOTE_EXEC_VERBS: dict[str, frozenset[str]] = {
++    "npm": frozenset({"exec", "x"}),
++    "pnpm": frozenset({"dlx", "exec"}),
++    "yarn": frozenset({"dlx"}),
++    "bun": frozenset({"x", "exec"}),
++    "deno": frozenset({"run"}),
++}
++
++
+ def _is_known_safe_command(cmd: str) -> bool:
+     """Return True if cmd starts with a known safe tool prefix."""
+     stripped = cmd.strip()
+     if not stripped:
+         return False
+-    first_token = stripped.split(None, 1)[0]
++    tokens = stripped.split()
++    first_token = tokens[0]
++    # A JS package manager invoked with a remote-execution verb is NOT safe
++    # even though the bare binary is allowlisted (``npm exec <pkg>`` downloads
++    # and runs <pkg>). Reject before the prefix allowlist is consulted.
++    remote_verbs = _REMOTE_EXEC_VERBS.get(first_token)
++    if remote_verbs is not None and len(tokens) > 1 and tokens[1] in remote_verbs:
++        return False
+     operator_prefixes = _operator_extra_prefixes()
+     # Handle "python -m pytest" style invocations: accept if the
+     # *effective* tool (after -m) is whitelisted.
+diff --git a/iterate_cli/tui.py b/iterate_cli/tui.py
+index 44805730..36a0378b 100644
+--- a/iterate_cli/tui.py
++++ b/iterate_cli/tui.py
+@@ -300,8 +300,14 @@ class TUI:
+             indent: 缩进空格数
+         """
+         # 按显示宽度（CJK 双宽）对齐 key，避免中文错位
+-        label = escape(f"{key}:")
+-        padded_key = label + " " * max(KEY_VALUE_WIDTH - _display_width(label), 1)
++        # Measure display width on the *raw* key: ``escape`` would inject a
++        # backslash before ``* `` etc. that ``_display_width`` would then count
++        # as an extra column, making CJK/ASCII alignment drift on keys that
++        # contain markup characters.
++        raw_key = f"{key}:"
++        padded_key = escape(raw_key) + " " * max(
++            KEY_VALUE_WIDTH - _display_width(raw_key), 1
++        )
+         prefix = " " * indent
+         self.console.print(
+             f"{prefix}[iterate.label]{padded_key}[/] [iterate.value]{escape(value)}[/]"
+diff --git a/iterate_cli/updater.py b/iterate_cli/updater.py
+index 5e46177e..d1952af7 100644
+--- a/iterate_cli/updater.py
++++ b/iterate_cli/updater.py
+@@ -52,7 +52,18 @@ from iterate_cli import __version__
+ 
+ GITHUB_REPO_OWNER = "jingzhao-l"
+ GITHUB_REPO_NAME = "iterate-skill"
+-RELEASE_API_URL = f"https://api.github.com/repos/{GITHUB_REPO_OWNER}/{GITHUB_REPO_NAME}/releases/latest"
++# NOTE: deliberately the *release list*, not `/releases/latest`.
++# `/releases/latest` resolves to "newest non-prerelease by published_at" for
++# the whole repository, and this repository also publishes releases for the
++# harness/plugin sub-projects that carry no skill tarball. When such a release
++# is the most recently published one, the single-release endpoint returns a
++# version from the wrong release line, so the version comparison below sees
++# e.g. "2.1.5" as "latest" and a 3.x install concludes it is already up to
++# date and never offers the 3.x release that actually has the tarball.
++RELEASES_API_URL = (
++    f"https://api.github.com/repos/{GITHUB_REPO_OWNER}/{GITHUB_REPO_NAME}"
++    "/releases?per_page=100"
++)
+ 
+ TARBALL_ASSET_NAME = "iterate-skill.tar.gz"
+ CHECKSUMS_ASSET_NAME = "SHA256SUMS.txt"
+@@ -179,13 +190,63 @@ def normalize_version(raw: object) -> str | None:
+     return match.group(0) if match else None
+ 
+ 
+-def _version_tuple(version: str) -> tuple[int, int, int]:
+-    numbers = [int(part) for part in re.findall(r"\d+", version) if part]
++#: Pre-release suffix, e.g. the ``-rc1`` of ``1.0.0-rc1``. Only matched
++#: directly after a numeric component so an ordinary ``3.0.0`` is not mistaken
++#: for a pre-release. Ordered per PEP 440: dev < alpha < beta < rc < final.
++_PRERELEASE_PATTERN = re.compile(
++    r"(?<=\d)[-._]?(?P<kind>alpha|beta|preview|pre|rc|dev|a|b|c)[-._]?(?P<num>\d*)",
++    re.IGNORECASE,
++)
++_PRERELEASE_RANK: dict[str, int] = {
++    "dev": 0,
++    "a": 1,
++    "alpha": 1,
++    "b": 2,
++    "beta": 2,
++    "c": 3,
++    "rc": 3,
++    "pre": 3,
++    "preview": 3,
++}
++
++
++def _version_tuple(version: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
++    """Build a sort key for ``version``.
++
++    Two things the naive "first three digit groups" version got wrong:
++
++    * a pre-release sorted *equal* to its final version, so a user on
++      ``1.0.0-rc1`` compared equal to ``1.0.0``, was told "you are running the
++      latest version" and was never offered the release that supersedes it;
++    * a 4th component (``3.0.0.1``) was dropped entirely and compared equal to
++      ``3.0.0``.
++
++    A pre-release now sorts strictly below the same numeric version, per PEP
++    440. Returns ``((major, minor, patch, extra), prerelease_key)`` where
++    ``prerelease_key`` is ``(1,)`` for a final release and
++    ``(0, rank, number)`` for a pre-release, so a final release always
++    outranks any pre-release of the same numbers.
++    """
++    raw = str(version).strip()
++    match = _PRERELEASE_PATTERN.search(raw)
++    if match is None:
++        release_text, prerelease_key = raw, (1,)
++    else:
++        # The pre-release digits must NOT feed the release numbers: without
++        # this, "1.0.0-rc1" parsed as (1, 0, 0, 1) and therefore sorted *above*
++        # the final "1.0.0" it is supposed to precede. Slice off the suffix
++        # (the match starts at its separator) before reading the numbers.
++        release_text = raw[: match.start()]
++        kind = match.group("kind").lower()
++        num = match.group("num")
++        prerelease_key = (0, _PRERELEASE_RANK.get(kind, 3), int(num) if num else 0)
++    numbers = [int(part) for part in re.findall(r"\d+", release_text)]
+     if not numbers:
+         raise ValueError(f"not a version string: {version!r}")
+     while len(numbers) < 3:
+         numbers.append(0)
+-    return (numbers[0], numbers[1], numbers[2])
++    # Keep a 4th component when present so 3.0.0.1 > 3.0.0.
++    return tuple(numbers[:4]), prerelease_key
+ 
+ 
+ def compare_versions(current: str, latest: str) -> int:
+@@ -261,7 +322,7 @@ def fetch_latest_release(
+     fetch: Callable[..., _Fetched] | None = None,
+     timeout: float = HTTP_TIMEOUT_SECONDS,
+ ) -> tuple[ReleaseInfo | None, str | None]:
+-    """Discover the latest published release.
++    """Discover the latest published release that carries the skill tarball.
+ 
+     Returns ``(info, error_reason)`` — ``error_reason`` is None on success;
+     on failure ``info`` is None and ``error_reason`` explains why. The
+@@ -270,7 +331,7 @@ def fetch_latest_release(
+     fetcher = fetch if fetch is not None else _default_fetch
+     try:
+         response = fetcher(
+-            RELEASE_API_URL,
++            RELEASES_API_URL,
+             timeout=timeout,
+             headers={
+                 "Accept": "application/vnd.github+json",
+@@ -299,32 +360,64 @@ def fetch_latest_release(
+     except ValueError as exc:
+         return None, f"GitHub API returned invalid JSON: {exc}"
+ 
+-    tag = None
+     if isinstance(payload, dict):
+-        for key in _TAG_VERSION_KEYS:
+-            tag = normalize_version(payload.get(key))
+-            if tag is not None:
+-                break
+-    if tag is None:
+-        return None, "GitHub API response is missing a vX.Y.Z version"
++        # Tolerate a single-release payload shape for injected fetchers.
++        candidates: list[object] = [payload]
++    elif isinstance(payload, list):
++        candidates = payload
++    else:
++        return None, "GitHub API returned an unexpected payload shape"
+ 
++    tag: str | None = None
+     tarball_url: str | None = None
+     checksum_url: str | None = None
+-    assets = payload.get("assets") if isinstance(payload, dict) else None
+-    if isinstance(assets, list):
+-        for item in assets:
+-            if not isinstance(item, dict):
+-                continue
+-            name = item.get("name")
+-            url = item.get("browser_download_url")
+-            if not isinstance(url, str):
+-                continue
+-            if name == TARBALL_ASSET_NAME:
+-                tarball_url = url
+-            elif name == CHECKSUMS_ASSET_NAME:
+-                checksum_url = url
+-    if not isinstance(tarball_url, str):
+-        return None, f"latest release has no {TARBALL_ASSET_NAME} asset"
++    saw_versioned_release = False
++    # The list endpoint returns releases newest-published first; take the first
++    # that both parses to a version and ships the tarball, so a release from
++    # another sub-project (or one mid-upload, without assets yet) is skipped
++    # instead of being mistaken for the latest skill release.
++    for candidate in candidates:
++        if not isinstance(candidate, dict):
++            continue
++        if candidate.get("draft") or candidate.get("prerelease"):
++            continue
++        candidate_tag: str | None = None
++        for key in _TAG_VERSION_KEYS:
++            candidate_tag = normalize_version(candidate.get(key))
++            if candidate_tag is not None:
++                break
++        if candidate_tag is None:
++            continue
++        saw_versioned_release = True
++        candidate_tarball: str | None = None
++        candidate_checksum: str | None = None
++        assets = candidate.get("assets")
++        if isinstance(assets, list):
++            for item in assets:
++                if not isinstance(item, dict):
++                    continue
++                name = item.get("name")
++                url = item.get("browser_download_url")
++                if not isinstance(url, str):
++                    continue
++                if name == TARBALL_ASSET_NAME:
++                    candidate_tarball = url
++                elif name == CHECKSUMS_ASSET_NAME:
++                    candidate_checksum = url
++        if not isinstance(candidate_tarball, str):
++            continue
++        tag, tarball_url, checksum_url = candidate_tag, candidate_tarball, candidate_checksum
++        break
++
++    if tag is None or not isinstance(tarball_url, str):
++        # Distinguish "the payload held no release at all" from "releases exist
++        # but none of them is a skill release" — the second is the real-world
++        # case when another sub-project owns the newest published release.
++        if not saw_versioned_release:
++            return None, "GitHub API response is missing a vX.Y.Z version"
++        return None, (
++            f"no published release in the last 100 carries an {TARBALL_ASSET_NAME} asset"
++        )
+     return (
+         ReleaseInfo(tag=tag, tarball_url=tarball_url, checksum_url=checksum_url),
+         None,
+@@ -417,12 +510,29 @@ def _safe_extractall(tar: tarfile.TarFile, path: Path) -> None:
+             raise tarfile.TarError(
+                 f"refusing path traversal member: {member.name!r}"
+             )
++        # Windows drive-letter members (e.g. ``C:/evil``) survive the relative
++        # checks above in the <3.12 fallback path where ``tarfile`` has no
++        # ``data_filter``: ``os.path.normpath("C:/evil")`` stays ``C:/evil`` and
++        # contains no ``..``. Refuse them even when running on Windows, where
++        # they would otherwise extract outside the project root.
++        if re.match(r"[A-Za-z]:", normalized):
++            raise tarfile.TarError(
++                f"refusing drive-letter member: {member.name!r}"
++            )
+         if member.issym() or member.islnk():
+             link = member.linkname.replace("\\", "/")
+             if link.startswith(("/", "\\")):
+                 raise tarfile.TarError(
+                     f"refusing absolute link target: {member.name!r} -> {member.linkname!r}"
+                 )
++            # Windows drive-letter link targets (e.g. ``C:/evil``) are neither
++            # absolute (no ``/`` prefix) nor traversal-bearing (``normpath``
++            # keeps them), so the two checks above would let a link escape the
++            # root on Windows even though absolute members are refused.
++            if re.match(r"[A-Za-z]:", link):
++                raise tarfile.TarError(
++                    f"refusing drive-letter link target: {member.name!r} -> {member.linkname!r}"
++                )
+             norm_link = os.path.normpath(link)
+             if norm_link.startswith("..") or "/../" in f"/{norm_link}":
+                 raise tarfile.TarError(
+diff --git a/kernel/schemas/evidence-pack.schema.json b/kernel/schemas/evidence-pack.schema.json
+index 0d144a57..b87d5d29 100644
+--- a/kernel/schemas/evidence-pack.schema.json
++++ b/kernel/schemas/evidence-pack.schema.json
+@@ -196,10 +196,12 @@
+       "properties": {
+         "role": {
+           "type": "string",
++          "minLength": 1,
+           "maxLength": 512
+         },
+         "title": {
+           "type": "string",
++          "minLength": 1,
+           "maxLength": 512
+         },
+         "identifier": {
+diff --git a/kernel/src/evidence-pack.ts b/kernel/src/evidence-pack.ts
+index 605f6cdf..a2c2638c 100644
+--- a/kernel/src/evidence-pack.ts
++++ b/kernel/src/evidence-pack.ts
+@@ -29,9 +29,36 @@ export type AttributionLevel = z.infer<typeof AttributionLevelSchema>;
+ export const CircuitBreakerLevelSchema = z.number().int().min(0).max(3);
+ export type CircuitBreakerLevel = z.infer<typeof CircuitBreakerLevelSchema>;
+ 
++/**
++ * The selector rule, in one definition shared by every consumer.
++ *
++ * `role` and `title` refuse the empty string because neither is a question this
++ * stack can answer honestly, and the two fail differently:
++ *
++ *  - `role: ""` is refused by the daemon outright (`ParamValidation.optSelector`,
++ *    `guard let role = dict["role"] as? String, !role.isEmpty`), so a request or
++ *    a pack carrying it could only ever be rejected further downstream.
++ *  - `title: ""` *is* accepted by the daemon and matched by exact equality
++ *    (`AXChannel.elementMatches`, `if title != wantedTitle { return false }`),
++ *    while the evidence report prints it through `String.nonEmpty`
++ *    (`EvidenceReportGenerator.selectorText`) — so the action that was performed
++ *    and the pack describing it disagree, which is the one outcome an evidence
++ *    surface may not produce.
++ *
++ * `identifier` deliberately carries no emptiness rule: the daemon has none either
++ * (it goes through the length-only `optString`), and an empty identifier can only
++ * ever *fail to resolve* — nothing in the tree carries one — so the disagreement
++ * `title` has never arises for it.
++ *
++ * `mcp-shell` advertises these same three fields in `tools/list` and no longer
++ * restates the rule locally; the cross-check that keeps the published JSON
++ * Schema, this zod and the daemon's guards agreeing on emptiness is
++ * `mcp-shell/test/consumer-consistency.test.mjs`, which reads the daemon's rules
++ * out of its Swift sources instead of copying them.
++ */
+ export const SelectorSchema = z.strictObject({
+-  role: z.string().max(SELECTOR_MAX_LENGTH),
+-  title: z.string().max(SELECTOR_MAX_LENGTH).optional(),
++  role: z.string().min(1).max(SELECTOR_MAX_LENGTH),
++  title: z.string().min(1).max(SELECTOR_MAX_LENGTH).optional(),
+   identifier: z.string().max(SELECTOR_MAX_LENGTH).optional(),
+ });
+ export type Selector = z.infer<typeof SelectorSchema>;
+diff --git a/npm-installer/package.json b/npm-installer/package.json
+index 8276fb29..2598e388 100644
+--- a/npm-installer/package.json
++++ b/npm-installer/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "iterate-skill-installer",
+-  "version": "3.4.3",
++  "version": "3.4.4",
+   "description": "One-command installer for iterate-skill across AI coding assistants",
+   "main": "lib/installer.js",
+   "files": [
+diff --git a/pyproject.toml b/pyproject.toml
+index 53bce1cc..84103836 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
+ 
+ [project]
+ name = "iterate-skill"
+-version = "3.4.3"
++version = "3.4.4"
+ description = "Iterate skill CLI — onboarding and project knowledge management for the iterate AI coding assistant skill."
+ readme = "README.md"
+ requires-python = ">=3.10"
+diff --git a/scripts/install.py b/scripts/install.py
+index ea33fd69..3647fe81 100644
+--- a/scripts/install.py
++++ b/scripts/install.py
+@@ -231,8 +231,17 @@ def _frame_box(title: str, lines: list[str]) -> None:
+ 
+ GITHUB_REPO_OWNER = "jingzhao-l"
+ GITHUB_REPO_NAME = "iterate-skill"
+-RELEASE_API_URL = (
+-    f"https://api.github.com/repos/{GITHUB_REPO_OWNER}/{GITHUB_REPO_NAME}/releases/latest"
++# NOTE: this is deliberately the *release list*, not `/releases/latest`.
++# `/releases/latest` means "newest non-prerelease by published_at" across the
++# whole repository, and this repository also publishes releases for the
++# harness/plugin sub-projects, which carry no skill tarball. When such a
++# release is the most recently published one, `/releases/latest` returns it and
++# every install fails with "release has no iterate-skill.tar.gz asset".
++# Listing releases and picking the newest one that actually *carries* the
++# tarball is immune to what any other release in the repo was published last.
++RELEASES_API_URL = (
++    f"https://api.github.com/repos/{GITHUB_REPO_OWNER}/{GITHUB_REPO_NAME}"
++    "/releases?per_page=100"
+ )
+ CHECKSUMS_ASSET_NAME = "SHA256SUMS.txt"
+ EXPECTED_TARBALL_FILENAME = "iterate-skill.tar.gz"
+@@ -1267,6 +1276,37 @@ def uninstall_command(
+     return 0
+ 
+ 
++def _select_skill_release(releases: object) -> dict[str, object] | None:
++    """Pick the newest published release that actually carries the skill tarball.
++
++    Args:
++        releases: Decoded ``/releases`` list payload from the GitHub API.
++
++    Returns:
++        The first release object (in API order, which is newest-published
++        first) that is not a draft, not a prerelease, and ships
++        ``iterate-skill.tar.gz``; or None when the list holds no such release.
++    """
++    if not isinstance(releases, list):
++        return None
++    for release in releases:
++        if not isinstance(release, dict):
++            continue
++        if release.get("draft") or release.get("prerelease"):
++            continue
++        assets = release.get("assets")
++        if not isinstance(assets, list):
++            continue
++        names = {
++            asset.get("name")
++            for asset in assets
++            if isinstance(asset, dict)
++        }
++        if EXPECTED_TARBALL_FILENAME in names:
++            return release
++    return None
++
++
+ def _fetch_latest_release_info(
+     token: str | None,
+ ) -> tuple[dict[str, str] | None, str | None]:
+@@ -1277,7 +1317,7 @@ def _fetch_latest_release_info(
+     (HTTP status such as 401 for an invalid token, timeout, DNS failure, ...)
+     so the caller can surface it instead of a generic "could not reach GitHub".
+     """
+-    request = urllib.request.Request(RELEASE_API_URL, method="GET")
++    request = urllib.request.Request(RELEASES_API_URL, method="GET")
+     request.add_header("Accept", "application/vnd.github+json")
+     request.add_header("X-GitHub-Api-Version", "2022-11-28")
+     if token:
+@@ -1301,7 +1341,7 @@ def _fetch_latest_release_info(
+                         f"byte safety cap (downloaded {total} bytes)"
+                     )
+                 chunks.append(chunk)
+-            data = json.loads(b"".join(chunks).decode("utf-8"))
++            payload = json.loads(b"".join(chunks).decode("utf-8"))
+     except urllib.error.HTTPError as exc:
+         reason = f"GitHub API returned HTTP {exc.code}"
+         if exc.code == 401:
+@@ -1320,9 +1360,16 @@ def _fetch_latest_release_info(
+     except json.JSONDecodeError as exc:
+         return None, f"GitHub API returned invalid JSON: {exc}"
+ 
+-    if not isinstance(data, dict):
++    if not isinstance(payload, list):
+         return None, "GitHub API returned an unexpected payload shape"
+ 
++    data = _select_skill_release(payload)
++    if data is None:
++        return None, (
++            f"no published release in the last 100 carries an "
++            f"{EXPECTED_TARBALL_FILENAME} asset"
++        )
++
+     tag = data.get("tag_name")
+     if not isinstance(tag, str):
+         return None, "GitHub API response is missing tag_name"
+diff --git a/tests/test_install_script.py b/tests/test_install_script.py
+index 9b05cf13..37c664a5 100644
+--- a/tests/test_install_script.py
++++ b/tests/test_install_script.py
+@@ -1619,6 +1619,12 @@ class TestUpdateCommand:
+ # Interactive prompt helpers (via input_func)
+ # --------------------------------------------------------------------------- #
+ 
++
++def _eof_input(_prompt: str) -> str:
++    """``input_func`` that always raises ``EOFError`` (closed/non-interactive stdin)."""
++    raise EOFError
++
++
+ class TestPromptHelpers:
+     def test_prompt_choice_by_number(self):
+         assert install.prompt_choice("q", ["a", "b"], input_func=lambda p: "2") == "b"
+@@ -1632,21 +1638,17 @@ class TestPromptHelpers:
+         assert install.prompt_text("q", input_func=lambda p: "v") == "v"
+ 
+     def test_prompt_text_eof_returns_default_or_empty(self):
+-        def eof(_p):
+-            raise EOFError
+-        assert install.prompt_text("q", default="d", input_func=eof) == "d"
+-        assert install.prompt_text("q", input_func=eof) == ""
++        assert install.prompt_text("q", default="d", input_func=_eof_input) == "d"
++        assert install.prompt_text("q", input_func=_eof_input) == ""
+ 
+     def test_prompt_int(self):
+         assert install.prompt_int("q", default=5, input_func=lambda p: "") == 5
+         assert install.prompt_int("q", input_func=lambda p: "12") == 12
+ 
+     def test_prompt_int_eof_uses_default_or_raises(self):
+-        def eof(_p):
+-            raise EOFError
+-        assert install.prompt_int("q", default=5, input_func=eof) == 5
++        assert install.prompt_int("q", default=5, input_func=_eof_input) == 5
+         with pytest.raises(EOFError):
+-            install.prompt_int("q", input_func=eof)
++            install.prompt_int("q", input_func=_eof_input)
+ 
+     def test_prompt_int_in_range_retries(self):
+         calls = iter(["99", "3"])
+@@ -1657,28 +1659,22 @@ class TestPromptHelpers:
+         assert install.prompt_bool("q", default=True, input_func=lambda p: "n") is False
+ 
+     def test_prompt_bool_eof_keeps_default(self):
+-        def eof(_p):
+-            raise EOFError
+-        assert install.prompt_bool("q", default=True, input_func=eof) is True
+-        assert install.prompt_bool("q", default=False, input_func=eof) is False
++        assert install.prompt_bool("q", default=True, input_func=_eof_input) is True
++        assert install.prompt_bool("q", default=False, input_func=_eof_input) is False
+ 
+     def test_prompt_choice_eof_uses_default_or_empty(self):
+-        def eof(_p):
+-            raise EOFError
+-        assert install.prompt_choice("q", ["a", "b"], default="b", input_func=eof) == "b"
+-        assert install.prompt_choice("q", ["a", "b"], input_func=eof) == ""
++        assert install.prompt_choice("q", ["a", "b"], default="b", input_func=_eof_input) == "b"
++        assert install.prompt_choice("q", ["a", "b"], input_func=_eof_input) == ""
+ 
+     def test_prompt_dimensions_eof_keeps_current(self):
+-        def eof(_p):
+-            raise EOFError
+-        assert install.prompt_dimensions(["correctness"], input_func=eof) == ["correctness"]
+-        assert install.prompt_dimensions([], input_func=eof) == install.DIMENSION_CHOICES
++        assert install.prompt_dimensions(["correctness"], input_func=_eof_input) == ["correctness"]
++        assert install.prompt_dimensions([], input_func=_eof_input) == install.DIMENSION_CHOICES
+ 
+     def test_upgrade_confirmation_eof_declines(self, tmp_path: Path):
+-        def eof(_p):
+-            raise EOFError
+         assert (
+-            install._ask_upgrade_confirmation("cursor", tmp_path / "dst", "Cursor", eof)
++            install._ask_upgrade_confirmation(
++                "cursor", tmp_path / "dst", "Cursor", _eof_input
++            )
+             is False
+         )
+ 
+diff --git a/tests/test_updater.py b/tests/test_updater.py
+index 74e6d094..fe65c37b 100644
+--- a/tests/test_updater.py
++++ b/tests/test_updater.py
+@@ -22,7 +22,7 @@ from iterate_cli.updater import (
+     INSTALL_METHOD_PIP,
+     INSTALL_METHOD_SOURCE,
+     OPTIONAL_RELEASE_PATHS,
+-    RELEASE_API_URL,
++    RELEASES_API_URL,
+     REQUIRED_RELEASE_PATHS,
+     TARBALL_ASSET_NAME,
+     UpdateOutcome,
+@@ -60,7 +60,7 @@ def _release_payload(tag: str = "v9.9.9") -> bytes:
+             },
+         ],
+     }
+-    return json.dumps(payload).encode("utf-8")
++    return json.dumps([payload]).encode("utf-8")
+ 
+ 
+ def build_release_tree(root: Path, *, include_optional: bool = True) -> Path:
+@@ -95,7 +95,7 @@ def make_fetch(
+     tag: str = "v9.9.9",
+ ) -> tuple[updater._Fetched, dict[str, bytes]]:
+     """Return ``(fetcher, url->body map)`` simulating the GitHub API + assets."""
+-    urls: dict[str, bytes] = {RELEASE_API_URL: _release_payload(tag)}
++    urls: dict[str, bytes] = {RELEASES_API_URL: _release_payload(tag)}
+     tarball_url = "https://example.invalid/iterate-skill.tar.gz"
+     checksum_url = "https://example.invalid/SHA256SUMS.txt"
+     if tarball is not None:
+@@ -178,14 +178,91 @@ def test_fetch_latest_release_missing_version() -> None:
+ 
+ 
+ def test_fetch_latest_release_missing_tarball_asset() -> None:
+-    payload = json.dumps({"tag_name": "v9.9.9", "assets": []}).encode()
++    payload = json.dumps([{"tag_name": "v9.9.9", "assets": []}]).encode()
+ 
+     def fetch(url: str, *, timeout: float, headers: dict[str, str]):
+         return updater._Fetched(status=200, body=payload)
+ 
+     release, error = fetch_latest_release(fetch=fetch)
+     assert release is None
+-    assert "no iterate-skill.tar.gz asset" in (error or "")
++    assert "iterate-skill.tar.gz asset" in (error or "")
++
++
++def test_fetch_latest_release_skips_release_without_tarball() -> None:
++    """A newer release from another sub-project must not shadow the skill release.
++
++    Regression: this repo publishes harness/plugin releases too, and
++    ``/releases/latest`` returns "newest non-prerelease by published_at" for the
++    whole repository. When such a tarball-less release was published last, the
++    installer resolved it, found no tarball, and every install failed. The
++    release-list endpoint plus asset-aware selection is immune to that.
++    """
++    harness_release = {
++        "tag_name": "v2.1.5",
++        "assets": [
++            {"name": CHECKSUMS_ASSET_NAME, "browser_download_url": "https://example.invalid/s"},
++        ],
++    }
++    skill_release = {
++        "tag_name": "v9.9.9",
++        "assets": [
++            {"name": TARBALL_ASSET_NAME, "browser_download_url": "https://example.invalid/t"},
++            {"name": CHECKSUMS_ASSET_NAME, "browser_download_url": "https://example.invalid/s"},
++        ],
++    }
++    payload = json.dumps([harness_release, skill_release]).encode()
++
++    def fetch(url: str, *, timeout: float, headers: dict[str, str]):
++        return updater._Fetched(status=200, body=payload)
++
++    release, error = fetch_latest_release(fetch=fetch)
++    assert error is None
++    assert release is not None
++    assert release.tag == "9.9.9", "must pick the release that carries the tarball"
++
++
++def test_fetch_latest_release_skips_draft_and_prerelease() -> None:
++    """Drafts and prereleases must never be selected as the latest release."""
++    def _rel(tag: str, **extra) -> dict:
++        return {
++            "tag_name": tag,
++            "assets": [
++                {"name": TARBALL_ASSET_NAME, "browser_download_url": "https://example.invalid/t"},
++                {"name": CHECKSUMS_ASSET_NAME, "browser_download_url": "https://example.invalid/s"},
++            ],
++            **extra,
++        }
++
++    payload = json.dumps(
++        [_rel("v9.9.9", draft=True), _rel("v9.9.8", prerelease=True), _rel("v9.9.7")]
++    ).encode()
++
++    def fetch(url: str, *, timeout: float, headers: dict[str, str]):
++        return updater._Fetched(status=200, body=payload)
++
++    release, error = fetch_latest_release(fetch=fetch)
++    assert error is None
++    assert release is not None
++    assert release.tag == "9.9.7"
++
++
++def test_fetch_latest_release_uses_release_list_endpoint() -> None:
++    """The updater must not query ``/releases/latest``.
++
++    That endpoint is release-line agnostic: it can hand back a harness/plugin
++    release that has no skill tarball, which made ``iterate update`` report
++    "you are running the latest version" forever on a 3.x install.
++    """
++    seen: list[str] = []
++
++    def fetch(url: str, *, timeout: float, headers: dict[str, str]):
++        seen.append(url)
++        return updater._Fetched(status=200, body=_release_payload("v9.9.9"))
++
++    fetch_latest_release(fetch=fetch)
++    assert seen, "expected at least one request"
++    assert all("/releases/latest" not in u for u in seen), seen
++    assert any("/releases?per_page=" in u for u in seen), seen
+ 
+ 
+ def test_fetch_latest_release_invalid_json() -> None:
+@@ -791,6 +868,42 @@ def test_safe_extractall_rejects_symlink_absolute_target(tmp_path) -> None:
+         updater._safe_extractall(tar, tmp_path)
+ 
+ 
++def test_safe_extractall_rejects_drive_letter_member(tmp_path) -> None:
++    """A Windows drive-letter member name must be refused.
++
++    ``os.path.normpath("C:/evil")`` stays ``C:/evil``: it is neither absolute
++    (no leading ``/``) nor traversal-bearing, so the relative-path checks
++    above it would accept a member that extracts outside the root on Windows.
++    """
++    buf = io.BytesIO()
++    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
++        info = tarfile.TarInfo("C:/evil")
++        info.size = 0
++        tar.addfile(info)
++    buf.seek(0)
++    with (
++        tarfile.open(fileobj=buf, mode="r:gz") as tar,
++        pytest.raises(tarfile.TarError, match="drive-letter member"),
++    ):
++        updater._safe_extractall(tar, tmp_path)
++
++
++def test_safe_extractall_rejects_symlink_drive_letter_target(tmp_path) -> None:
++    """A symlink member whose link target is a drive letter must be refused."""
++    buf = io.BytesIO()
++    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
++        info = tarfile.TarInfo("link")
++        info.type = tarfile.SYMTYPE
++        info.linkname = "C:/evil"
++        tar.addfile(info)
++    buf.seek(0)
++    with (
++        tarfile.open(fileobj=buf, mode="r:gz") as tar,
++        pytest.raises(tarfile.TarError, match="drive-letter link target"),
++    ):
++        updater._safe_extractall(tar, tmp_path)
++
++
+ def test_safe_extractall_rejects_symlink_escaping_target(tmp_path) -> None:
+     """A symlink member whose link target escapes the root must be refused."""
+     buf = io.BytesIO()

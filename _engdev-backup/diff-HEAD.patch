@@ -1,0 +1,1221 @@
+diff --git a/harness/iterate-plugin/lib/parse.js b/harness/iterate-plugin/lib/parse.js
+index b1f2af2a..96375105 100644
+--- a/harness/iterate-plugin/lib/parse.js
++++ b/harness/iterate-plugin/lib/parse.js
+@@ -1029,6 +1029,24 @@ export function isExperienceBankResult(obj) {
+   )
+ }
+ 
++/**
++ * Check whether `obj` is an `iterate_experience match` result node. Match
++ * results carry a `matches` array (each match names the finding index, the
++ * score, the reasons, and the full matched entry) rather than `entries`.
++ *
++ * @param {unknown} obj
++ * @returns {boolean}
++ */
++export function isExperienceMatchResult(obj) {
++  if (!obj || typeof obj !== 'object') return false
++  const o = /** @type {Record<string, unknown>} */ (obj)
++  return (
++    Array.isArray(safeGet(o, 'matches')) &&
++    typeof safeGet(o, 'count') === 'number' &&
++    safeGet(o, 'operation') === 'match'
++  )
++}
++
+ /**
+  * Check whether `obj` is an `iterate_defense_events` result node. `list` carries
+  * an `events` array, `counts` / `record` carry a `counts` map. Either shape is
+@@ -1107,6 +1125,11 @@ function findExperienceResultInObject(obj) {
+   return findFirstInObject(obj, (o) => isExperienceBankResult(o))
+ }
+ 
++/** Deep-find the first `iterate_experience match` result node inside `obj`. */
++function findExperienceMatchInObject(obj) {
++  return findFirstInObject(obj, (o) => isExperienceMatchResult(o))
++}
++
+ /** Deep-find the first `iterate_defense_events` result node inside `obj`. */
+ function findDefenseResultInObject(obj) {
+   return findFirstInObject(obj, (o) => isDefenseEventsResult(o))
+@@ -1258,6 +1281,35 @@ export function scanSessionForQualityGate(session) {
+   return loose ? normalizeQualityGateSnapshot(loose) : null
+ }
+ 
++/**
++ * Normalize one persisted/echoed experience entry into a JSON-safe object.
++ * Shared by the bank and match normalizers so the F9 panel has one entry shape
++ * regardless of which operation produced it.
++ *
++ * @param {unknown} raw
++ * @returns {Record<string, unknown>}
++ */
++export function normalizeExperienceEntry(raw) {
++  const asNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
++  const asStr = (v) => (typeof v === 'string' ? v : '')
++  const asArr = (v) => (Array.isArray(v) ? /** @type {unknown[]} */ (v) : [])
++  const rec = /** @type {Record<string, unknown>} */ (raw && typeof raw === 'object' ? raw : {})
++  return {
++    id: asStr(safeGet(rec, 'id')),
++    timestamp: asStr(safeGet(rec, 'timestamp')),
++    dimension: asStr(safeGet(rec, 'dimension')),
++    pattern: asStr(safeGet(rec, 'pattern')),
++    description: asStr(safeGet(rec, 'description')),
++    verifiedFix: asStr(safeGet(rec, 'verifiedFix')),
++    findingSummary: asStr(safeGet(rec, 'findingSummary')),
++    severity: asStr(safeGet(rec, 'severity')),
++    hitCount: asNum(safeGet(rec, 'hitCount')),
++    lastHitAt: asStr(safeGet(rec, 'lastHitAt')) || null,
++    files: asArr(safeGet(rec, 'files')).map((f) => (typeof f === 'string' ? f : '')),
++    tags: asArr(safeGet(rec, 'tags')).map((t) => (typeof t === 'string' ? t : '')),
++  }
++}
++
+ /**
+  * Normalize an `iterate_experience` result node into a JSON-safe object.
+  * `get`/`add` results (single `entry`) are folded into the `entries` array so
+@@ -1272,7 +1324,6 @@ export function normalizeExperienceBankResult(raw) {
+     : {}
+   const asNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+   const asStr = (v) => (typeof v === 'string' ? v : '')
+-  const asArr = (v) => (Array.isArray(v) ? /** @type {unknown[]} */ (v) : [])
+   const entry = safeGet(src, 'entry')
+   const rawEntries = Array.isArray(safeGet(src, 'entries'))
+     ? /** @type {unknown[]} */ (safeGet(src, 'entries'))
+@@ -1282,21 +1333,41 @@ export function normalizeExperienceBankResult(raw) {
+     count: asNum(safeGet(src, 'count')),
+     totalHits: asNum(safeGet(src, 'totalHits')),
+     added: safeGet(src, 'added') === true,
+-    entries: rawEntries.map((e) => {
+-      const rec = /** @type {Record<string, unknown>} */ (e && typeof e === 'object' ? e : {})
++    entries: rawEntries.map((e) => normalizeExperienceEntry(e)),
++  }
++}
++
++/**
++ * Normalize an `iterate_experience match` result node. Every match carries the
++ * full entry so F9 can render (and adopt) a match without a second tool call.
++ *
++ * @param {Record<string, unknown> | null | undefined} raw
++ * @returns {Record<string, unknown>}
++ */
++export function normalizeExperienceMatchResult(raw) {
++  const src = raw && typeof raw === 'object'
++    ? /** @type {Record<string, unknown>} */ (raw)
++    : {}
++  const asNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
++  const asStr = (v) => (typeof v === 'string' ? v : '')
++  const asArr = (v) => (Array.isArray(v) ? /** @type {unknown[]} */ (v) : [])
++  const rawMatches = Array.isArray(safeGet(src, 'matches'))
++    ? /** @type {unknown[]} */ (safeGet(src, 'matches'))
++    : []
++  return {
++    operation: 'match',
++    count: asNum(safeGet(src, 'count')),
++    considered: asNum(safeGet(src, 'considered')),
++    findings: asNum(safeGet(src, 'findings')),
++    totalHits: asNum(safeGet(src, 'totalHits')),
++    matches: rawMatches.map((rawMatch) => {
++      const rec = /** @type {Record<string, unknown>} */ (rawMatch && typeof rawMatch === 'object' ? rawMatch : {})
+       return {
+-        id: asStr(safeGet(rec, 'id')),
+-        timestamp: asStr(safeGet(rec, 'timestamp')),
+-        dimension: asStr(safeGet(rec, 'dimension')),
+-        pattern: asStr(safeGet(rec, 'pattern')),
+-        description: asStr(safeGet(rec, 'description')),
+-        verifiedFix: asStr(safeGet(rec, 'verifiedFix')),
+-        findingSummary: asStr(safeGet(rec, 'findingSummary')),
+-        severity: asStr(safeGet(rec, 'severity')),
+-        hitCount: asNum(safeGet(rec, 'hitCount')),
+-        lastHitAt: asStr(safeGet(rec, 'lastHitAt')) || null,
+-        files: asArr(safeGet(rec, 'files')).map((f) => (typeof f === 'string' ? f : '')),
+-        tags: asArr(safeGet(rec, 'tags')).map((t) => (typeof t === 'string' ? t : '')),
++        findingIndex: asNum(safeGet(rec, 'findingIndex')),
++        score: asNum(safeGet(rec, 'score')),
++        reasons: asArr(safeGet(rec, 'reasons')).map((r) => asStr(r)),
++        matchedFields: asArr(safeGet(rec, 'matchedFields')).map((f) => asStr(f)),
++        entry: normalizeExperienceEntry(safeGet(rec, 'entry')),
+       }
+     }),
+   }
+@@ -1320,6 +1391,25 @@ export function scanSessionForExperienceBank(session) {
+   return loose ? normalizeExperienceBankResult(loose) : null
+ }
+ 
++/**
++ * Scan a session snapshot for the latest `iterate_experience match` result and
++ * return its normalized matches (or null when the session has none). Match
++ * results are a distinct shape from bank list/search results, so they get their
++ * own scanner and the F9 panel can render both independently.
++ *
++ * @param {unknown} session
++ * @returns {Record<string, unknown> | null}
++ */
++export function scanSessionForExperienceMatch(session) {
++  const node = latestToolResultNode(session, 'iterate_experience', findExperienceMatchInObject)
++  if (node !== null) {
++    const found = findExperienceMatchInObject(node)
++    if (found) return normalizeExperienceMatchResult(found)
++  }
++  const loose = findFirstInObject(session, isExperienceMatchResult)
++  return loose ? normalizeExperienceMatchResult(loose) : null
++}
++
+ /**
+  * Normalize an `iterate_defense_events` result node into a JSON-safe object.
+  * `record` results (single `event` + `counts`) fold into the same shape as
+@@ -2654,6 +2744,24 @@ export function buildExperienceListInstruction() {
+   )
+ }
+ 
++/**
++ * `iterate_experience` match instruction (F9 "match current findings" button).
++ * The payload carries the findings currently rendered by the observatory; the
++ * backend normalizes them and ranks historical experiences against each one.
++ *
++ * @param {unknown[] | null | undefined} findings
++ * @returns {string}
++ */
++export function buildExperienceMatchInstruction(findings) {
++  const payloadFindings = Array.isArray(findings) ? findings : []
++  return (
++    '请调用 `iterate_experience` 用当前 findings 匹配历史经验（按维度/文件/严重度/文本相似度打分），并把完整返回结果回显到会话里：\n\n' +
++    '```json\n' +
++    `${JSON.stringify({ operation: 'match', findings: payloadFindings }, null, 2)}\n` +
++    '```'
++  )
++}
++
+ /**
+  * `iterate_defense_events` list instruction (F10 empty state + header button).
+  *
+diff --git a/harness/iterate-plugin/package-lock.json b/harness/iterate-plugin/package-lock.json
+index 8bd8b259..e41d056d 100644
+--- a/harness/iterate-plugin/package-lock.json
++++ b/harness/iterate-plugin/package-lock.json
+@@ -1,34 +1,34 @@
+ {
+   "name": "iterate-plugin",
+-  "version": "3.24.0",
++  "version": "3.25.0",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "iterate-plugin",
+-      "version": "3.24.0",
++      "version": "3.25.0",
+       "license": "MIT",
+       "dependencies": {
+         "iterate-kernel": "0.1.24",
+         "js-yaml": "4.3.2"
+       },
+       "devDependencies": {
+-        "@deepseek-ai/cordis": "4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-agent": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-jobs": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-ptc-runtime": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-sandbox": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-sandbox-policy": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-scope": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session-data": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session-store": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-tools": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-user-approval": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-working-directory": "0.2.3-alpha.4",
++        "@deepseek-ai/cordis": "4.2.0-alpha.4",
++        "@deepseek-ai/dsh-agent": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-jobs": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-llm": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-ptc-runtime": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-sandbox": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-sandbox-policy": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-scope": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session-data": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session-store": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-system-prompt": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-tools": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-user-approval": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-util-values": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-working-directory": "0.3.0-alpha.1",
+         "@types/js-yaml": "4.0.9",
+         "@types/node": "22.15.0",
+         "@types/react": "19.2.2",
+@@ -44,11 +44,11 @@
+         "node": ">=20"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "^4.0.5-alpha.2 || ~4.0.6-alpha.1 || ~4.0.6-alpha.2 || ~4.1.0 || ~4.2.0-alpha.1",
+-        "@deepseek-ai/dsh-session": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session-store": "0.2.3-alpha.3 || 0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-tools": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "^4.0.5-alpha.2 || ~4.0.6-alpha.1 || ~4.0.6-alpha.2 || ~4.1.0 || ~4.2.0-alpha.1 || ~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-session": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4 || 0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session-store": "0.2.3-alpha.3 || 0.2.3-alpha.4 || 0.3.0-alpha.1",
++        "@deepseek-ai/dsh-tools": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4 || 0.3.0-alpha.1",
++        "@deepseek-ai/dsh-util-values": "0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4 || 0.3.0-alpha.1"
+       },
+       "peerDependenciesMeta": {
+         "@deepseek-ai/cordis": {
+@@ -198,21 +198,21 @@
+       }
+     },
+     "node_modules/@deepseek-ai/cordis": {
+-      "version": "4.2.0-alpha.3",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/cordis/-/cordis-4.2.0-alpha.3.tgz",
+-      "integrity": "sha512-ouJHIPn844K9kHUsqy48NDlzdHjZtX+tOrqUkPVcNwo5MJ/p7K495Mc3/W3w491TlUlDKl42oFUoq4ykERnKnw==",
++      "version": "4.2.0-alpha.4",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/cordis/-/cordis-4.2.0-alpha.4.tgz",
++      "integrity": "sha512-B9ccNvb1Kni11GvTuKKio+lw0MMnkGwBwLu2EC3z2l/CfxQyRdPntkUHgLtgvqSSfWo1OqB2hkFLHveIGRyX5g==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/cosmokit": "~1.10.0-alpha.3",
++        "@deepseek-ai/cosmokit": "~1.10.0-alpha.4",
+         "@standard-schema/spec": "^1.1.0"
+       },
+       "bin": {
+         "cordis": "bin.js"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis-plugin-include": "~1.2.0-alpha.3",
+-        "@deepseek-ai/cordis-plugin-loader": "~1.2.0-alpha.3"
++        "@deepseek-ai/cordis-plugin-include": "~1.2.0-alpha.4",
++        "@deepseek-ai/cordis-plugin-loader": "~1.2.0-alpha.4"
+       },
+       "peerDependenciesMeta": {
+         "@deepseek-ai/cordis-plugin-include": {
+@@ -224,33 +224,33 @@
+       }
+     },
+     "node_modules/@deepseek-ai/cosmokit": {
+-      "version": "1.10.0-alpha.3",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/cosmokit/-/cosmokit-1.10.0-alpha.3.tgz",
+-      "integrity": "sha512-QA2nUuwjTq+K5898sZ3N3xSyxXRX2Skr00saAKTpFF9Vk0WlT5xD8TxntW5Ic2LY1jm7kovfqwG6kEiwy8/kDA==",
++      "version": "1.10.0-alpha.4",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/cosmokit/-/cosmokit-1.10.0-alpha.4.tgz",
++      "integrity": "sha512-6Eh0eYtMG3tEn0lvwqG5IR7t2itMDtVL+/KhUKzIKEZq0l1ctJRyNH232LHSQxgQlDkySrs9IX4Is8mxGJS0cg==",
+       "dev": true,
+       "license": "MIT"
+     },
+     "node_modules/@deepseek-ai/dsh-agent": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-agent/-/dsh-agent-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-WbGRUY3H86P1nisgnRP9wYCEOAPgAQxEL23PD6Zm9c6fpHzzrmtXWCtGXMWKmiBObA9IT0JsI/Ou2SY9+vUYog==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-agent/-/dsh-agent-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-l3XdATafxQwDTYgccsGt16Ug/CKwzc+yQBrpKEwgpJthj0ougZc5+6BicPMP67EpdzWBFXqlq21A/evUnQdHGw==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-brand": "0.2.3-alpha.4",
++        "@deepseek-ai/dsh-brand": "0.3.0-alpha.1",
+         "zod": "4.6.6"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-scope": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session-data": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-workspace": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-llm": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-scope": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session-data": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session-projection": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-system-prompt": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-typert-protocol": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-util-values": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-workspace": "0.3.0-alpha.1"
+       },
+       "peerDependenciesMeta": {
+         "@deepseek-ai/dsh-workspace": {
+@@ -259,76 +259,76 @@
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-attachment": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-attachment/-/dsh-attachment-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-aKdMEIIc/X8l4pK9LnJgJIcMvA699Eb/1bt6V3W7XxzSaJc8Lm0tjrgYJA3mrf5kICERP3MiDZSs8KxoELQ3xQ==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-attachment/-/dsh-attachment-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-EEns2FxzERG93eG6StbWPKQYnvwJeGrpo5Lt7Pm3cPUoSr0Eu/6BWE+Ju/T2XYx7ADcf3tJJD2/2biqFPhvifQ==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-error": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-error": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-brand": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-brand/-/dsh-brand-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-eLlNVAegZDPLjMTuDY/txDK9maozHqnjuwO8TMgVvw3lHZSFE5NWJHV6SjTMMTvAO5miAa0GM/QxUfQcLsHb0g==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-brand/-/dsh-brand-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-L9qM09wGxUTxvL+jxQOztld/38IhBUQJALyRVEsT9Zx3tCyhH8VV3gtT5l7CQdyev9gfq9FH56ghdfi/WIvlug==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-error": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-error/-/dsh-error-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-9yQ8vcF3/v18sktMOrrzWVdzcI3p7iaQlrVs4sHzzmN5QuRIobi3Qnz+VmJUugsJ56cI+YobgmoHItvKPoACCw==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-error/-/dsh-error-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-ss4MajsEJteQXjwqVGTOuqHPURHu3djmNmPwhqSQRPdaWr8mj9aI7KkUtlSvhuiy2GOCNdh0vSIzc6phJgQlBg==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-fs": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-fs/-/dsh-fs-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-6X9NltX0ONbQwvnt0ajDfpASCxhIg9zMvSdros8I+NSXmWqanEtpH3EY3/hS7LWWKZb1t5Vg80Wu2T3Aqa6V8g==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-fs/-/dsh-fs-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-shoDINwc6yvl2U86rcNxkb7xz1g3t6MrI15WGXsfCaa/+L83Z9R5ToYJp7C1p+dlMXQG2W7SBLyhPydCaHOpZg==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+       "dependencies": {
+-        "@deepseek-ai/dsh-fs-patch": "0.2.3-alpha.4"
++        "@deepseek-ai/dsh-fs-patch": "0.3.0-alpha.1"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-sandbox": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-error": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-sandbox": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-fs-patch": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-fs-patch/-/dsh-fs-patch-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-RL/Ibk84OdNOSXTz8Ddy9I6o7dD4MQbtBquTSCvrF5GIJ15bqUwOHZBJL7oWPYWczkMaoBOHc4Cj4vGVa9n5nQ==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-fs-patch/-/dsh-fs-patch-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-z1+V/XYPeoK9x1fzfPCIuz+15kntHe6rQMLD5PfcZOKgJ21AzAw5GTGCkVObDGvdND2yn61sUmTXQWUTEB+nOQ==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-jobs": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-jobs/-/dsh-jobs-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-hjg5UYxX3rbgVUinFetqjSGXo2yt4B+rHuLUTY8neaC8qWL7OAVIGb1wA1aJ2g57Z7IEW+rvYUPifARN4QInsA==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-jobs/-/dsh-jobs-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-MzYUBgODcEYwZfZdqloZXL83AwzY7vDkXGyX0/j7Swwkjm4N5HAf+4jhBiz0y0ZDw8Bg6M/YVXw9dzFDibS0SA==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-agent": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-error": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-workspace": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-agent": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-error": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-workspace": "0.3.0-alpha.1"
+       },
+       "peerDependenciesMeta": {
+         "@deepseek-ai/dsh-workspace": {
+@@ -337,117 +337,118 @@
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-llm": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-llm/-/dsh-llm-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-DJLyGVMR6B14/9w8rINi1C19OK1gSNRx/KQHkAL7HmxpmWj8w3495rnptNmQUhcu3OrFq0/unyai03IxbHiDFw==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-llm/-/dsh-llm-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-ueusok+jqVSIKxB5ck5tRvxsqHhBC/u2h9pLvKs48g7mGgpROvUCpw2ncKnc4SgzRWgpJZobx4NvSTp+pVkJow==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-brand": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-timeout": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-util-crypto": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.3-alpha.4",
+-        "@deepseek-ai/schemastery": "~3.20.0-alpha.3",
++        "@deepseek-ai/dsh-brand": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-timeout": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-typert-protocol": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-util-crypto": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-util-values": "0.3.0-alpha.1",
++        "@deepseek-ai/schemastery": "~3.20.0-alpha.4",
+         "zod": "4.6.6"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-error": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-error": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-ptc-runtime": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-ptc-runtime/-/dsh-ptc-runtime-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-bJjdcvaHeVsKzMcnK5SrLG7w/qMBkamdkN3FQgp0SlU9EO5hlQAIk1BQbfXr1XUYhHQn8Hbhig7MXLKT0zGeOQ==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-ptc-runtime/-/dsh-ptc-runtime-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-grm62V1bvAeVhYl6zoZo+2Hq0RHqnZEZ6ufaAL6X1yfRr6SMTK/7IJzG73rXPK/B1qEEcYI47uenYlJLI2Bb0g==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-attachment": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-error": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-sandbox": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-attachment": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-error": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-sandbox": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-sandbox": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-sandbox/-/dsh-sandbox-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-VEZD/sfHjIfOBuyypdjE4Q6Vs2ALjq5MMNt+nzTuO2Dc8RcevhLDIWH5TGxPM7CmQz23Ow2j9U63IvS+xDR9xQ==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-sandbox/-/dsh-sandbox-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-25Zeh+lGjJUzs8kZUnXf3cnJaPYhB0kWJIkFCkleZUV6ybhQn5+QWQaKqGqfB4KShVc2/fSS08w05lKp1VpctA==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-util-values": "0.2.3-alpha.4"
++        "@deepseek-ai/dsh-util-values": "0.3.0-alpha.1"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-error": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-error": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-llm": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-sandbox-policy": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-sandbox-policy/-/dsh-sandbox-policy-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-iI5DvNM3nqAQQwYG3++UoIkha8Fn2Ce4MSwaghgoWPeEjirlHvXVwe623wrnqEKQiQgWG/Iy0IaPLxYfN9K4jg==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-sandbox-policy/-/dsh-sandbox-policy-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-YgPfbybNF72jAWGStg1cLzdmT3FpLWCIqO3t/VJCJ9dkF7/eBCmuaPkN6nO70Zf8qKCqmkEz2HZdaZhsOgktgw==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/schemastery": "~3.20.0-alpha.3",
++        "@deepseek-ai/schemastery": "~3.20.0-alpha.4",
+         "zod": "4.6.6"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-agent": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-sandbox": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-agent": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-sandbox": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session-projection": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-system-prompt": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-scope": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-scope/-/dsh-scope-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-qdBVwMoGP25fp4s0iFidIU/TJK6/12W05JMrwT6l88XDc1vAd0zR92fBISfoEvl3gRgKe2uO1lj/MEroS6/3kQ==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-scope/-/dsh-scope-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-RmcdGFMxs3tMwbscA1TPngjsYR9i3pxJSWhoOUoU5r6jedxzrfnBqqeEhIrbYBB4ZqXpScVFakfe2yBOWaNfkQ==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-session": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session/-/dsh-session-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-Fwd/0C2Qs0ubn/RF9Pm1TcXfb4IvbVVz4uC/o4LrBocddsN3NcrAqUceHSZxsNWNX8LyuOUCgsL8tE98drskHw==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session/-/dsh-session-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-7r0LhGyy6hv1g486EzTcnUfEfCmrYmXo9ORpd+ixsi/PoeearbfcS8Ot8IWeBjaCCyzv1h0NSQ51ImbzLVlGaw==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-brand": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.3-alpha.4"
++        "@deepseek-ai/dsh-brand": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-util-values": "0.3.0-alpha.1"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-llm": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-llm": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-session-data": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session-data/-/dsh-session-data-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-dHn6axdOYRuY2EFswaHTLodPSv6jdsPKk+N0QHRnOJFTpH0DRyPyWeyMIOKqmbjZ+O19eLyYbDcEDut054IgVw==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session-data/-/dsh-session-data-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-fV6+32Ce74E3cFosC0BfZ4VkwgM2opSS0+tRlP5Veror1xqCR2ngtvFRcbyhI3RsSK8Pa7k6+PzwJa7+PhpAdg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-error": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.3-alpha.4"
++        "@deepseek-ai/dsh-error": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-util-values": "0.3.0-alpha.1",
++        "zod": "4.6.6"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-session-projection": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session-projection/-/dsh-session-projection-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-5OFIV7ABuETiDV+QD2jpaKA8E1HAUmAi+VI7V9aUK9ShZ0G2ltb0HBnIH9y+950jhdEMAjXodt19UuxtYkc0yw==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session-projection/-/dsh-session-projection-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-MBaSg6wttj3Er/ocCThb688F9iJfxgSbmFz1SPek1NuS4gIzTsGlFvJrZdjL/uDYg3mF2QhE8ydaXrz37yn2CA==",
+       "dev": true,
+       "license": "MIT",
+       "peer": true,
+@@ -455,163 +456,163 @@
+         "zod": "4.6.6"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session-data": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session-data": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-session-store": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session-store/-/dsh-session-store-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-19vqR0IqYIcyyCqcwgFNDDgRRHWaPOAXVDYb5u8Vh9+304laVkbmhudXOWn1Rp1opTZar8eoRiRsZBI4aMbIiA==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-session-store/-/dsh-session-store-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-ZH0DVuTtAFZLzXiL7pKTT+40YJYH9D68Yhv0CmKkp1Xg+bT/GsVaawwqlQBMrKiMaS5x9g5g0if3WwgRsa9h/g==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.3-alpha.4"
++        "@deepseek-ai/dsh-llm": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-util-values": "0.3.0-alpha.1"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-scope": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session-data": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-error": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-scope": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session-data": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-system-prompt": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-system-prompt/-/dsh-system-prompt-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-NAq1kDxg1mo/7jOQuC3F24X0dSstwbB9eP0Gy2YhJPN+iuo8XcWpLOeEmXJvmzKvQWE4po9xpjCjws7zoRliLw==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-system-prompt/-/dsh-system-prompt-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-HQrZrUCgovumGuBqI8QnDsHU4zCG5jyQjDYx5T3e7q+GSzINXlddoHhybXqhjg+RWyI1Xyu5vERRB5lrPn/cRQ==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/schemastery": "~3.20.0-alpha.3",
++        "@deepseek-ai/schemastery": "~3.20.0-alpha.4",
+         "zod": "4.6.6"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-scope": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-llm": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-scope": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session-projection": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-timeout": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-timeout/-/dsh-timeout-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-uLbCxowL4R7L35yuLx364RWUTY1+I1bXfjAxANqWcMu0EUInfSdtqajYMWEJ0P5zFajU0AU7nHSVF5v4seJAVA==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-timeout/-/dsh-timeout-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-PN54oDmcZx/n23JG5OzFolqVD3DnHlDOVk+DlPKMs5+UZCPv8f73dePgvft/QluSlN4zzg/7WiGuHyrkGyah8g==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-tools": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-j0JRIY7Nzgg+1Ca90gNF5VTJUlDsEdjHVqmWASO1Ab3DMot+vrYG2lrwgDqrzyivlE3Z+qzibQPgRxQWrwK/mA==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-uTNwEVraq2HIk5fNNAcpCv8eeWXvO8+7lTcXpwEBrn0rBj4qeWdDFr3huztJQ4Kt8UddPdwsm7/i6t8nrfScFA==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-util-values": "0.2.3-alpha.4",
+-        "@deepseek-ai/schemastery": "~3.20.0-alpha.3"
++        "@deepseek-ai/dsh-util-values": "0.3.0-alpha.1",
++        "@deepseek-ai/schemastery": "~3.20.0-alpha.4"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-agent": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-error": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-scope": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-user-approval": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-agent": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-error": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-llm": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-scope": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-system-prompt": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-user-approval": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-typert-protocol": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-typert-protocol/-/dsh-typert-protocol-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-tov0Q1Ay2/KR2cZRKqBs0vLRR9/hfYlhc7Bb5ATXd32LTzRARto7s9j4WVg1kSctUcV110YjX0i3DLIbphxpRQ==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-typert-protocol/-/dsh-typert-protocol-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-cMkOixYsZUcYTBoSmr/Fn8atA6iJB8OuVhZaoqT91xqV5GB+eGWig4OmU86wXE6XoeRmc0WrofHFyQ6UMRF5wg==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-brand": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-util-values": "0.2.3-alpha.4",
++        "@deepseek-ai/dsh-brand": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-util-values": "0.3.0-alpha.1",
+         "zod": "4.6.6"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-error": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-error": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-user-approval": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-user-approval/-/dsh-user-approval-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-hjAPN1LYo90W8AHMtO++hLpYjs0K/HYPGayZeN4TnATyiiKveKZqtwVT3t6FWa5quXsEuNHLsoSU3zafPNCwag==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-user-approval/-/dsh-user-approval-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-PpwCliqW6kG4FGdjJ3bz+bLo8gEYOYO7dEjehV06CXK0wh2GoIsmKtdMObqBLJs8PK/wu28NKSLH6VnE/2WQzQ==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/dsh-brand": "0.2.3-alpha.4",
+-        "@deepseek-ai/schemastery": "~3.20.0-alpha.3",
++        "@deepseek-ai/dsh-brand": "0.3.0-alpha.1",
++        "@deepseek-ai/schemastery": "~3.20.0-alpha.4",
+         "zod": "4.6.6"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-agent": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-scope": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-agent": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-llm": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-scope": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session-projection": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-system-prompt": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-util-crypto": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-util-crypto/-/dsh-util-crypto-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-jT3Wam1sgcZGSmjn91E98jSLgSXd7bjveUVTuAqiqCos6QceUlwijJHTbAORo6I1t9pyf3CyeLAnLaLIEZVFNQ==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-util-crypto/-/dsh-util-crypto-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-UKtmZZ2Z3sD5srsdGlVzogdBSpVJT2QWd2IsXifVgnlvgOCAqmuxZpuOVlTWEH+dNEIu98PhKt5W6FfCkpg4XQ==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-util-values": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-nSZaMhzVoKspe/vuE3BCHa+LgvT074YIhgYFK4ZlEGeWQaF6pWBzV4yEFFTyGDiN06syt4lnhDYALKdBEry1WQ==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-SrWrT2hPxgIAnVUIu8iZDw3QYjvItBCZ/yDlZcXwNYZb/MA07NpTn9N8Im7yLT/ZOljetiPr1ODOhhHXC/GQjg==",
+       "dev": true,
+       "license": "MIT",
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4"
+       }
+     },
+     "node_modules/@deepseek-ai/dsh-working-directory": {
+-      "version": "0.2.3-alpha.4",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-working-directory/-/dsh-working-directory-0.2.3-alpha.4.tgz",
+-      "integrity": "sha512-PgUmXQjxQX6/n0TvfHnyed0by/3Pz0SoLQBX8GE/qyqqKs3CdrEmA/M7r8WhsepVeRLBFEGzQIg+IR/Wngr6fA==",
++      "version": "0.3.0-alpha.1",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/dsh-working-directory/-/dsh-working-directory-0.3.0-alpha.1.tgz",
++      "integrity": "sha512-NsbYtRFpUCLapNXiCHqHB6y6RXL7rfQDWR9j5myMZHxDkNw/Q7Z1y+L06RlyI1EQazpO8Des99z9f5JjJ8odMw==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/schemastery": "~3.20.0-alpha.3",
++        "@deepseek-ai/schemastery": "~3.20.0-alpha.4",
+         "zod": "4.6.6"
+       },
+       "peerDependencies": {
+-        "@deepseek-ai/cordis": "~4.2.0-alpha.3",
+-        "@deepseek-ai/dsh-agent": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-error": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-fs": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.4",
+-        "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.4"
++        "@deepseek-ai/cordis": "~4.2.0-alpha.4",
++        "@deepseek-ai/dsh-agent": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-error": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-fs": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-llm": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session": "0.3.0-alpha.1",
++        "@deepseek-ai/dsh-session-projection": "0.3.0-alpha.1"
+       }
+     },
+     "node_modules/@deepseek-ai/schemastery": {
+-      "version": "3.20.0-alpha.3",
+-      "resolved": "https://registry.npmjs.org/@deepseek-ai/schemastery/-/schemastery-3.20.0-alpha.3.tgz",
+-      "integrity": "sha512-Apa5biZZmQZHonNcq1FRCotLjf6tNPspgbfSl8uqJXL4jJ5oXO9HNkzbgH+7S5C0n9nM3zjOSH8UOJ/OYe4dAQ==",
++      "version": "3.20.0-alpha.4",
++      "resolved": "https://registry.npmjs.org/@deepseek-ai/schemastery/-/schemastery-3.20.0-alpha.4.tgz",
++      "integrity": "sha512-ZiE7Itbt1Xc9iptJR37fJfbp4vs3Pxmn00fxxsBlCJwV4ZjCCgOn20+xxBqtJi1B6Sqylbp3HthhOCs9DvFtfA==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+-        "@deepseek-ai/cosmokit": "~1.10.0-alpha.3",
++        "@deepseek-ai/cosmokit": "~1.10.0-alpha.4",
+         "@standard-schema/spec": "^1.1.0"
+       }
+     },
+@@ -1652,9 +1653,9 @@
+       }
+     },
+     "node_modules/ws": {
+-      "version": "8.23.1",
+-      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.1.tgz",
+-      "integrity": "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==",
++      "version": "8.23.2",
++      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.2.tgz",
++      "integrity": "sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==",
+       "dev": true,
+       "license": "MIT",
+       "engines": {
+diff --git a/harness/iterate-plugin/package.json b/harness/iterate-plugin/package.json
+index ba107111..92edd414 100644
+--- a/harness/iterate-plugin/package.json
++++ b/harness/iterate-plugin/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "iterate-plugin",
+-  "version": "3.24.0",
++  "version": "3.25.0",
+   "description": "dsh plugin that turns the iterate skill into an autonomous closed-loop harness with quality command center and experience bank (v3.3). Features: plan -> parallel review xN -> atomic fixes -> validate -> loop -> auto-stop, plus dry-run pure-review mode, quality gate compute/persist, writable experience bank, defense events stream (record + bilingual labels), native command buttons, a live quality command center (F8/F9/F10 render real session data), §8 assign-fix instruction, task_mode indicator wired end to end, and the iterate-report chat report card (dsh 0.2.2-rc.2 fence slot).",
+   "type": "module",
+   "license": "MIT",
+@@ -65,7 +65,8 @@
+         "0.2.3-alpha.1": "compatible",
+         "0.2.3-alpha.2": "compatible",
+         "0.2.3-alpha.3": "compatible",
+-        "0.2.3-alpha.4": "compatible"
++        "0.2.3-alpha.4": "compatible",
++        "0.3.0-alpha.1": "compatible"
+       }
+     },
+     "client": {
+@@ -106,11 +107,11 @@
+     "js-yaml": "4.3.2"
+   },
+   "peerDependencies": {
+-    "@deepseek-ai/cordis": "^4.0.5-alpha.2 || ~4.0.6-alpha.1 || ~4.0.6-alpha.2 || ~4.1.0 || ~4.2.0-alpha.1",
+-    "@deepseek-ai/dsh-session": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-session-store": "0.2.3-alpha.3 || 0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-tools": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-util-values": "0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4"
++    "@deepseek-ai/cordis": "^4.0.5-alpha.2 || ~4.0.6-alpha.1 || ~4.0.6-alpha.2 || ~4.1.0 || ~4.2.0-alpha.1 || ~4.2.0-alpha.4",
++    "@deepseek-ai/dsh-session": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4 || 0.3.0-alpha.1",
++    "@deepseek-ai/dsh-session-store": "0.2.3-alpha.3 || 0.2.3-alpha.4 || 0.3.0-alpha.1",
++    "@deepseek-ai/dsh-tools": "0.1.1-rc.1 || 0.1.2-alpha.4 || 0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4 || 0.3.0-alpha.1",
++    "@deepseek-ai/dsh-util-values": "0.1.2-alpha.5 || 0.1.2-rc.1 || 0.1.5-alpha.1 || 0.1.5-alpha.2 || 0.1.5-rc.1 || 0.1.5-rc.2 || 0.1.6-alpha.1 || 0.1.6-alpha.2 || 0.1.7-alpha.1 || 0.1.7-alpha.2 || 0.1.7-rc.1 || 0.1.7-rc.2 || 0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-alpha.1 || 0.2.1-alpha.2 || 0.2.1-alpha.3 || 0.2.1-alpha.4 || 0.2.1-alpha.5 || 0.2.1-rc.1 || 0.2.1-rc.2 || 0.2.1-rc.3 || 0.2.1-rc.4 || 0.2.1-rc.5 || 0.2.2-alpha.2 || 0.2.2-alpha.3 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || 0.2.3-alpha.4 || 0.3.0-alpha.1"
+   },
+   "peerDependenciesMeta": {
+     "@deepseek-ai/cordis": {
+@@ -130,22 +131,22 @@
+     }
+   },
+   "devDependencies": {
+-    "@deepseek-ai/cordis": "4.2.0-alpha.3",
+-    "@deepseek-ai/dsh-agent": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-jobs": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-ptc-runtime": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-sandbox": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-sandbox-policy": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-scope": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-session-data": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-session-store": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-tools": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-user-approval": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-util-values": "0.2.3-alpha.4",
+-    "@deepseek-ai/dsh-working-directory": "0.2.3-alpha.4",
++    "@deepseek-ai/cordis": "4.2.0-alpha.4",
++    "@deepseek-ai/dsh-agent": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-jobs": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-llm": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-ptc-runtime": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-sandbox": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-sandbox-policy": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-scope": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-session": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-session-data": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-session-store": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-system-prompt": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-tools": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-user-approval": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-util-values": "0.3.0-alpha.1",
++    "@deepseek-ai/dsh-working-directory": "0.3.0-alpha.1",
+     "@types/js-yaml": "4.0.9",
+     "@types/node": "22.15.0",
+     "@types/react": "19.2.2",
+diff --git a/harness/iterate-plugin/src/client/index.ts b/harness/iterate-plugin/src/client/index.ts
+index a82b709f..831a4053 100644
+--- a/harness/iterate-plugin/src/client/index.ts
++++ b/harness/iterate-plugin/src/client/index.ts
+@@ -76,6 +76,7 @@ import {
+   normalizeTranscript,
+   scanSessionForQualityGate,
+   scanSessionForExperienceBank,
++  scanSessionForExperienceMatch,
+   scanSessionForDefenseEvents,
+   scanSessionForPreflight,
+   buildPreflightInstruction,
+@@ -117,6 +118,7 @@ import {
+   deriveQualityGateComputeInput, // v3.17: manifest → compute input reducer
+   buildTriageReadbackInstruction, // #7: close the write-back loop
+   buildExperienceListInstruction, // #3/#10: JSON list payload for F9
++  buildExperienceMatchInstruction, // v3.25: current findings → experience match payload
+   buildDefenseEventsListInstruction, // #3/#10: JSON list payload for F10
+   buildConfigFieldInstruction, // #8: field → iterate_config write instruction
+   configFieldByKey, // #8: field lookup for the settings picker
+@@ -445,6 +447,23 @@ interface ObsExperienceResult {
+   entries?: ObsExperienceEntry[]
+ }
+ 
++interface ObsExperienceMatch {
++  findingIndex?: number
++  score?: number
++  reasons?: string[]
++  matchedFields?: string[]
++  entry?: ObsExperienceEntry
++}
++
++interface ObsExperienceMatchResult {
++  operation?: string
++  count?: number
++  considered?: number
++  findings?: number
++  totalHits?: number
++  matches?: ObsExperienceMatch[]
++}
++
+ interface ObsDefenseEvent {
+   id?: string
+   timestamp?: string
+@@ -2675,6 +2694,12 @@ function latestExperienceBank(session: unknown): ObsExperienceResult | null {
+   return scanSessionForExperienceBank(session) as ObsExperienceResult | null
+ }
+ 
++/** Find the latest experience-match result inside a session snapshot. */
++function latestExperienceMatch(session: unknown): ObsExperienceMatchResult | null {
++  if (!session) return null
++  return scanSessionForExperienceMatch(session) as ObsExperienceMatchResult | null
++}
++
+ /** Find the latest defense-events result inside a session snapshot. */
+ function latestDefenseEvents(session: unknown): ObsDefenseResult | null {
+   if (!session) return null
+diff --git a/harness/iterate-plugin/src/tools/experience-bank.ts b/harness/iterate-plugin/src/tools/experience-bank.ts
+index 6eb84d20..ba4268f6 100644
+--- a/harness/iterate-plugin/src/tools/experience-bank.ts
++++ b/harness/iterate-plugin/src/tools/experience-bank.ts
+@@ -11,6 +11,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+ import { resolveProjectRootForExec } from '../config-loader.ts'
+ import { withProjectLock } from '../file-lock.ts'
+ import { readExperienceBank, writeExperienceBank, searchExperienceEntries, upsertExperience, removeExperience, isValidExperienceId, MAX_EXPERIENCE_ID_LENGTH } from './experience-store.ts'
++import { matchExperiences, normalizeExperienceFinding } from '../experience-match.ts'
+ import { resultHeadline } from './present.ts'
+ import type { ExperienceEntryInput } from './experience-store.ts'
+ import type { ExperienceEntry } from '../types.ts'
+@@ -94,8 +95,11 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
+       },
+       description:
+         'Query or extend the experience bank: browse/search historical fixes and patterns, ' +
++        'match current findings against verified experiences, ' +
+         'or record a new verified fix (operation:"add"). ' +
+         'List/search/get return matching entries with hit counts, verified fixes, and related context. ' +
++        '"match" ranks stored experiences against an array of current findings (dimension, file, ' +
++        'severity, summary texts) and returns the best historical fix for each, with a score and reasons. ' +
+         '"add" upserts an experience entry into .iterate/experience.json — a repeat of the same ' +
+         'pattern+dimension increments its hit count instead of duplicating it. ' +
+         '"remove" deletes an entry by id (useful for pruning stale or incorrect experiences). ' +
+@@ -103,8 +107,8 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
+       parameters: {
+         operation: {
+           type: 'string',
+-          description: 'Operation: list (browse all), search (by query), get (by id), add (add a new experience), remove (delete by id). Default: list.',
+-          enum: ['list', 'search', 'get', 'add', 'remove'],
++          description: 'Operation: list (browse all), search (by query), get (by id), match (rank experiences against findings), add (add a new experience), remove (delete by id). Default: list.',
++          enum: ['list', 'search', 'get', 'match', 'add', 'remove'],
+         },
+         query: {
+           type: 'string',
+@@ -119,6 +123,14 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
+           items: { type: 'string' },
+           description: 'Filter by tags (AND logic).',
+         },
++        findings: {
++          type: 'json',
++          description:
++            'Finding objects to match against the bank (required for match). Each finding may carry ' +
++            'dimension, severity, file, line, summary, failure_scenario, suggested_fix (transcript shape) ' +
++            'or message/text/description/findingSummary aliases. Entries are scored on dimension, file, ' +
++            'severity, prose overlap and tags.',
++        },
+         id: {
+           type: 'string',
+           description:
+@@ -152,6 +164,9 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
+             count: { type: 'integer' },
+             entries: { type: 'json' },
+             entry: { type: 'json' },
++            matches: { type: 'json' },
++            considered: { type: 'integer' },
++            findings: { type: 'integer' },
+             totalHits: { type: 'integer' },
+             added: { type: 'boolean' },
+             errors: { type: 'json' },
+@@ -177,6 +192,33 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
+           if (value.operation === 'remove') {
+             return [{ type: 'text', text: `Removed experience entry. Bank now holds ${value.count ?? 0} entries (${value.totalHits ?? 0} cumulative hits).` }]
+           }
++          if (value.operation === 'match') {
++            const matches = (value.matches as unknown as Array<{
++              findingIndex?: number
++              score?: number
++              reasons?: string[]
++              entry?: ExperienceEntry
++            }> | undefined) ?? []
++            const lines = [
++              `Matched ${matches.length} experience(s) against ${value.findings ?? 0} finding(s) ` +
++                `(bank: ${value.considered ?? 0} entries, total hits: ${value.totalHits ?? 0})`,
++              '',
++            ]
++            for (const match of matches) {
++              const entry = match.entry
++              if (!entry) continue
++              lines.push(
++                `[${entry.id}] ${entry.pattern} — score ${match.score ?? 0} ` +
++                  `(finding #${(match.findingIndex ?? 0) + 1}, hits: ${entry.hitCount ?? 0})`,
++              )
++              if (Array.isArray(match.reasons) && match.reasons.length > 0) {
++                lines.push(`  why: ${match.reasons.join('; ')}`)
++              }
++              if (entry.verifiedFix) lines.push(`  fix: ${entry.verifiedFix}`)
++            }
++            if (matches.length === 0) lines.push('No stored experience matched the supplied findings.')
++            return [{ type: 'text', text: lines.join('\n') }]
++          }
+           if (value.operation === 'get' && value.entry) {
+             const entry = value.entry as unknown as ExperienceEntry
+             return [{ type: 'text', text: [
+@@ -300,6 +342,53 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
+           })
+         }
+ 
++        // `match` is read-only and takes the caller's current findings as its
++        // only input. Missing/non-array findings are a contract error; an empty
++        // array is a legitimate no-op (the UI disables the button when there is
++        // nothing to match), and an array of unusable objects is reported
++        // instead of silently returning zero matches.
++        if (operation === 'match') {
++          const rawFindings = args.findings
++          if (!Array.isArray(rawFindings)) {
++            return {
++              ok: false,
++              kind: 'experience',
++              operation: 'match',
++              error: 'findings is required for match (an array of finding objects)',
++            }
++          }
++          const findings = rawFindings
++            .map((finding) => normalizeExperienceFinding(finding))
++            .filter((finding): finding is NonNullable<typeof finding> => finding !== null)
++          if (rawFindings.length > 0 && findings.length === 0) {
++            return {
++              ok: false,
++              kind: 'experience',
++              operation: 'match',
++              error: 'findings must contain at least one object with a dimension, file, or summary text',
++            }
++          }
++          const bank = readExperienceBank(projectRoot)
++          let candidates = bank.entries
++          if (typeof args.dimension === 'string' && args.dimension) {
++            candidates = candidates.filter((e) => e.dimension === args.dimension)
++          }
++          if (Array.isArray(args.tags) && args.tags.length > 0) {
++            candidates = candidates.filter((e) => args.tags!.every((t: string) => Array.isArray(e.tags) && e.tags.includes(t)))
++          }
++          const matches = matchExperiences(candidates, findings, { limit })
++          return {
++            ok: true,
++            kind: 'experience',
++            operation: 'match',
++            count: matches.length,
++            considered: candidates.length,
++            findings: findings.length,
++            matches: matches as unknown as JsonValue,
++            totalHits: bank.totalHits ?? 0,
++          }
++        }
++
+         // `get`/`search` require their argument: silently falling through to
+         // `list` would answer a get with a DIFFERENT operation's payload
+         // (ok:true + entries) — mirror the `remove` contract and error instead.
+diff --git a/harness/iterate-plugin/test/session-fixture.ts b/harness/iterate-plugin/test/session-fixture.ts
+index 9a06b80a..4a3aff94 100644
+--- a/harness/iterate-plugin/test/session-fixture.ts
++++ b/harness/iterate-plugin/test/session-fixture.ts
+@@ -2,19 +2,41 @@
+  * test/session-fixture.ts — build a real Session for the current dsh line.
+  *
+  * dsh `0.2.3-alpha.3` replaced the `Session.create` static factory with
+- * construction over writable Session data (`Session.fromData`). The real class
+- * is still required here: `appendPluginRecord` commits through a private
+- * method, so a structural fake would throw instead of exercising the store.
++ * construction over writable Session data (`Session.fromData`), and dsh
++ * `0.3.0-alpha.1` made `ArraySessionData` bind the `sessionData` service that
++ * created it. The real classes are still required here: `appendPluginRecord`
++ * commits through a private method, so a structural fake would throw instead
++ * of exercising the store.
++ *
++ * The bound service is only consulted for registered projection states
++ * (`getState` / `getStates`). The plugin records exercised by these tests are
++ * plain session events, so a detached no-state stub is enough — it must never
++ * be a structural fake of `Session` itself.
+  */
+ 
+ import { buildSessionHeader, checkSessionLog, SessionId } from '@deepseek-ai/dsh-session'
+ import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
++import type { SessionDataService } from '@deepseek-ai/dsh-session-data'
+ import { Session } from '@deepseek-ai/dsh-session-store'
+ 
++/**
++ * A service stand-in that reports no registered state. `ArraySessionData`
++ * only reaches it from `getState` / `getStates`; the append path never does.
++ */
++function detachedSessionDataService(): SessionDataService {
++  return {
++    getState: () => undefined,
++    getStates: () => ({}),
++  } as unknown as SessionDataService
++}
++
+ /** Create a detached, writable Session whose id is the supplied string. */
+ export function createRealSession(id: string): Session {
+   const sessionId = SessionId(id)
+   const header = buildSessionHeader(sessionId)
+-  const data = new ArraySessionData(checkSessionLog(sessionId, header, undefined, undefined, 'snapshot'))
++  const data = new ArraySessionData(
++    checkSessionLog(sessionId, header, undefined, undefined, 'snapshot'),
++    detachedSessionDataService(),
++  )
+   return Session.fromData(data, { mode: 'create' })
+ }

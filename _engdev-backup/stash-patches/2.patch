@@ -1,0 +1,266 @@
+diff --git a/harness/iterate-harness/CHANGELOG.md b/harness/iterate-harness/CHANGELOG.md
+index c89e6f01..b8c64737 100644
+--- a/harness/iterate-harness/CHANGELOG.md
++++ b/harness/iterate-harness/CHANGELOG.md
+@@ -6,19 +6,6 @@ All notable changes to iterate-harness should be recorded in this file.
+ 
+ ### Added
+ 
+-- **`iterate/loop_gates.py`：轮次边界只报"真的量过的闸"（场景④后半：`evidence_complete`）。**
+-  聚合发布点此前只有 `invariant_state` 一条；`evidence_complete` 的真值在**另一个 action**
+-  （`_meta_review`，`iterate_tools.py:391`）里算，而循环是在轮次边界做判断的——拿一个可能还没
+-  发生的调用的结论当测量不行，所以在发布点用同一个纯校验自己量一遍。选择逻辑收进一个函数，
+-  工具侧只剩一行 `state.update(...)`，没有端到端用例的表面积就只有赋值那一行。
+-  `breaker_level` 明确**不产**：本机没有断路器，填 0 与"有断路器且报告未跳闸"不可区分——
+-  所以宁可让调用方继续拒绝咨询内核，也不喂它一个没人拥有的数字（用例
+-  `test_breaker_level_is_never_invented` 把这条钉住）。另钉两条容易糊过去的：证据校验关闭时
+-  键必须缺席（不得默认 True）；findings 为空是"无可验证＝完整"，那不是"项目已验证"——
+-  后者由 `open_findings` 说。5 条新用例；`test_iterate_tools` + 循环策略 + 两份内核套件全绿，
+-  ruff 干净。判定权仍归 `loop_policy`，本批不改任何收敛行为；翻转要等 `breaker_level` 定源。
+-
+-
+ - **`iterate/invariant_state.py`：收敛契约那个"没人看过就别装成看过"的字段，终于有了唯一
+   合法的来源（场景④的前半）。** 内核的 `RoundState.invariant_state` 取
+   `pass|fail|error|unmeasured`，而规则把差别全押在这个档位上：闸门没跑过就不能当跑过。此前
+@@ -39,6 +26,39 @@ All notable changes to iterate-harness should be recorded in this file.
+   实例），要等④翻转那批一起补；`breaker_level` 与 `evidence_complete` 两个入参仍无来源；
+   判定权仍归 `loop_policy` 自己——没改任何收敛行为。
+ 
++- **`iterate/evidence_complete.py`：收敛契约的 `evidence_complete` 有了唯一合法的来源（场景④的第二个入参）。**
++  内核 `RoundState.evidenceComplete` 是 `converged` 前的最后一道闸（"False when the engine never got
++  to evidence something"）。此前 harness 里唯一的证据审计跑在 `iterate_review` 的 **meta-review**
++  操作里，而循环状态发布在 **aggregate** 操作里——同一个工具的两次不同调用，且 `iterate/prompts.py`
++  定的顺序是 aggregate 每轮一次（step 3）、meta-review 在循环已经停下之后一次（step 5）：把那个审计
++  "借"上来，读到的是上一轮的结论或者压根没有结论。所以本批把审计搬到发布点本身——aggregate 对自己
++  正在发布的每一条 finding 现场跑 `evidence.verify_findings`，覆盖报告里全部（去重后的）finding，
++  不只是最后一轮。
++  三种形状各有出口：项目声明了证据通道（`reviewer.evidence_validation`，默认开）⇒ 真跑；通道关 ⇒
++  `attest_round` 回 `None`、键整个省掉。填 `True` 是让没人做的审计替这一轮作保；填 `False` 同样是
++  一种主张（"这轮没能举证"），而实情是"这个项目没有这道闸"——与 `invariant_state.py` 同一个理由。
++  读侧 `_read_evidence_complete` 只收真 bool：`1`/`0`/`"true"` 一律按缺席处理（`bool` 是 `int` 的子类，
++  而 `bool("false")` 是 True）。
++  **一处量出来之后刻意保留的读数**：`EvidenceAudit.passed` 是 `all(...)`，零条 finding 时空集为真。
++  本批保留它并钉成用例——一轮没提出任何主张，"没有未举证的主张"是实话；判它缺席等于让所有干净的跑
++  都失去收敛资格，而契约要的"我们看过且成立"本来就由 `invariant_state == "pass"` 承担。
++  新 8 条单元用例（含 `RoundState` 对 `None` 的具名拒绝 `CONVERGENCE_E_EVIDENCE_COMPLETE`，和
++  True/False 分别走到 `all-gates-green`/`evidence-incomplete` 的因果对照）+ 5 条端到端：其中两条
++  **顺手补掉上一批点名的欠账**——aggregate 发布 `invariant_state` 那行原先只有单元级覆盖，现在有
++  kernel 实例进 metadata 的端到端正例与"没 kernel 就不写键"的负例。
++  反向变异五发各打中具名用例（撤掉通道门／把缺席填成 True／把空审计判成缺席／读侧吃 int／删掉发布
++  那行），变异前后按 sha256 核回；`tests/test_iterate` 1060→1073 全绿，整包 `pytest -q` 2705 passed
++  / 6 skipped，ruff 干净。
++  **记一条环境事实**（本轮量出来的，不是本批的缺陷）：不带 venv 的 shell 里 `python` 不存在（只有
++  `python3`），于是 `test_bash_tool`/`test_integration_flows`/`test_manager`/`test_query_engine` 四条
++  会被 `/bin/bash: python: command not found` 打成假红。给 PATH 加一个 `python→python3` 的 shim 后
++  这四条全过；下轮别把这四条红读成回归。
++  **本批没做完、点名的**：`breaker_level` 仍无来源——实测整个 `src/` 里只有契约、夹具和测试提到它
++  （`convergence_policy.py`、`tests/kernel_fixtures/convergence.ok-01.json`），harness 没有任何断路器；
++  真存在的四个停止/暂停机制（预算硬停、全维度预算耗尽、stall 暂停、Esc 人工暂停）都撑不出 0..3 的
++  档位语义，把它们映射成档位是新能力的设计而不是修缺陷，留给 owner 裁决。判定权仍归 `loop_policy`
++  自己——本批照旧不改任何收敛行为。
++
+ ### Fixed
+ 
+ - **`scripts/install.py::_installed_version()` 在 Python 3.10 上不再报假版本。** 包里
+diff --git a/harness/iterate-harness/src/iterate_harness/iterate/loop_policy.py b/harness/iterate-harness/src/iterate_harness/iterate/loop_policy.py
+index aedfd973..bd4772bb 100644
+--- a/harness/iterate-harness/src/iterate_harness/iterate/loop_policy.py
++++ b/harness/iterate-harness/src/iterate_harness/iterate/loop_policy.py
+@@ -77,6 +77,9 @@ class AggregateSnapshot:
+     # it. Never defaulted: see iterate/invariant_state.py for why absent beats
+     # "unmeasured" beats "pass" here.
+     invariant_state: str | None = None
++    # The convergence contract's evidence attestation, or None when this project
++    # declares no evidence gate. Never defaulted: see iterate/evidence_complete.py.
++    evidence_complete: bool | None = None
+     # Reviewer-reported cumulative token totals per dimension (v1.2-c).
+     # Subagent usage bills outside the main API stream, so these are reported
+     # figures the policy relays into the CostMeter (monotonic running totals).
+@@ -134,6 +137,7 @@ def _read_state_unsafe(tool_metadata: dict[str, object] | None) -> AggregateSnap
+         by_dimension=by_dim,
+         mode=str(state.get("mode", "dry-run")),
+         invariant_state=_read_invariant_state(state.get("invariant_state")),
++        evidence_complete=_read_evidence_complete(state.get("evidence_complete")),
+         exhausted_dimensions=exhausted,
+         all_dimensions_exhausted=bool(state.get("all_dimensions_exhausted", False)),
+         dimension_usage=usage,
+@@ -152,6 +156,15 @@ def _read_invariant_state(raw: object) -> str | None:
+     return raw if isinstance(raw, str) and raw in INVARIANT_STATE_VALUES else None
+ 
+ 
++def _read_evidence_complete(raw: object) -> bool | None:
++    """Accept only a real bool; anything else keeps the statement absent.
++
++    ``bool`` is a subclass of ``int``, so a producer that wrote ``1`` for "complete" is refused
++    rather than laundered into a verdict — and so is ``"true"``, whose ``bool()`` is True.
++    """
++    return raw if isinstance(raw, bool) else None
++
++
+ def _clean_usage_io(raw: object) -> dict[str, dict[str, int]]:
+     """Defensively parse the per-dimension input/output split from state."""
+     if not isinstance(raw, dict):
+diff --git a/harness/iterate-harness/src/iterate_harness/tools/iterate_tools.py b/harness/iterate-harness/src/iterate_harness/tools/iterate_tools.py
+index d0a482a6..6c15e265 100644
+--- a/harness/iterate-harness/src/iterate_harness/tools/iterate_tools.py
++++ b/harness/iterate-harness/src/iterate_harness/tools/iterate_tools.py
+@@ -26,11 +26,11 @@ from typing import Any, Literal, cast
+ 
+ from pydantic import BaseModel, Field
+ 
+-from ..iterate import config_loader, decision_log, evidence, meta_review, personalization, review, review_scope, trend_store
++from ..iterate import config_loader, decision_log, evidence, evidence_complete, meta_review, personalization, review, review_scope, trend_store
+ from ..iterate import types as itypes
+ from ..iterate import validate as validate_mod
+ from ..iterate.loop_policy import ITERATE_STATE_KEY
+-from ..iterate.loop_gates import measured_gates
++from ..iterate.invariant_state import read_invariant_state
+ from .base import BaseTool, ToolExecutionContext, ToolResult
+ 
+ log = logging.getLogger(__name__)
+@@ -353,19 +353,27 @@ class IterateReviewTool(BaseTool[BaseModel]):
+             "converged": report.convergence.converged,
+             "by_dimension": dict(report.summary.by_dimension),
+         }
+-        # Only the gates this round really measured stay in the state; see
+-        # iterate/loop_gates.py for why an absent gate beats a default.
+-        state.update(
+-            measured_gates(
+-                evidence_validation=config_loader.load_effective_config(
+-                    context.cwd
+-                ).config.reviewer.evidence_validation,
+-                findings=report.findings,
+-                cwd=context.cwd,
+-                metadata=context.metadata,
+-            )
++        # The invariant gate's verdict, but only when some gate actually produced
++        # one. Absent means "nobody checked" and the reader must not turn that
++        # into a pass; see iterate/invariant_state.py.
++        measured = read_invariant_state(context.metadata)
++        if measured is not None:
++            state["invariant_state"] = measured
++        # Evidence attestation over the findings THIS call is publishing. The audit meta-review
++        # runs is a later, separate call, so its result cannot say anything about this round;
++        # see iterate/evidence_complete.py for why an absent channel stays absent.
++        audit = evidence_complete.attest_round(
++            Path(context.cwd),
++            list(report.findings),
++            enabled=effective.config.reviewer.evidence_validation,
++            read_set=evidence.read_set_from_metadata(context.metadata),
+         )
++        complete = evidence_complete.evidence_complete_from_audit(audit)
++        if complete is not None:
++            state["evidence_complete"] = complete
+         payload: dict[str, Any] = {"report": review.report_to_dict(report)}
++        if audit is not None:
++            payload["evidence"] = audit.to_dict()
+         if usage_totals:
+             # Engine-level per-dimension usage passthrough (v1.2-c): the
+             # loop policy bills these reported totals into its CostMeter.
+diff --git a/harness/iterate-harness/tests/test_iterate/test_iterate_tools.py b/harness/iterate-harness/tests/test_iterate/test_iterate_tools.py
+index 2072e293..1232f541 100644
+--- a/harness/iterate-harness/tests/test_iterate/test_iterate_tools.py
++++ b/harness/iterate-harness/tests/test_iterate/test_iterate_tools.py
+@@ -149,6 +149,102 @@ class TestIterateReviewTool:
+         assert context.metadata[ITERATE_STATE_KEY]["rounds_seen"] == 2
+         assert context.metadata[ITERATE_STATE_KEY]["total_findings"] == 1
+ 
++    async def test_aggregate_attests_real_anchors_and_publishes_completeness(self, tmp_path):
++        """The publication line itself: `evidence_complete` must come from THIS call's audit."""
++        from iterate_harness.iterate.loop_policy import ITERATE_STATE_KEY
++        from iterate_harness.tools.iterate_tools import IterateReviewInput
++
++        src = tmp_path / "src"
++        src.mkdir()
++        (src / "a.py").write_text("\n".join(f"line{i}" for i in range(1, 12)), encoding="utf-8")
++        context = make_context(tmp_path)
++        result = await run_tool(
++            IterateReviewTool(),
++            IterateReviewInput(
++                operation="aggregate",
++                rounds=[{"round": 1, "findings": [FINDING]}],
++                max_review_rounds=2,
++            ),
++            context,
++        )
++        assert result.is_error is False
++        assert context.metadata[ITERATE_STATE_KEY]["evidence_complete"] is True
++        assert json.loads(result.output)["evidence"]["checked"] == 1
++
++    async def test_aggregate_publishes_false_for_a_fabricated_anchor(self, tmp_path):
++        from iterate_harness.iterate.loop_policy import ITERATE_STATE_KEY
++        from iterate_harness.tools.iterate_tools import IterateReviewInput
++
++        # FINDING anchors src/a.py:10; this project has no such file.
++        context = make_context(tmp_path)
++        await run_tool(
++            IterateReviewTool(),
++            IterateReviewInput(
++                operation="aggregate",
++                rounds=[{"round": 1, "findings": [FINDING]}],
++                max_review_rounds=2,
++            ),
++            context,
++        )
++        assert context.metadata[ITERATE_STATE_KEY]["evidence_complete"] is False
++
++    async def test_aggregate_omits_evidence_complete_when_the_channel_is_off(self, tmp_path):
++        from iterate_harness.iterate.loop_policy import ITERATE_STATE_KEY
++        from iterate_harness.tools.iterate_tools import IterateReviewInput
++
++        write_config(tmp_path, "reviewer:\n  evidence_validation: false\n")
++        context = make_context(tmp_path)
++        result = await run_tool(
++            IterateReviewTool(),
++            IterateReviewInput(
++                operation="aggregate",
++                rounds=[{"round": 1, "findings": [FINDING]}],
++                max_review_rounds=2,
++            ),
++            context,
++        )
++        assert "evidence_complete" not in context.metadata[ITERATE_STATE_KEY]
++        assert "evidence" not in json.loads(result.output)
++
++    async def test_aggregate_publishes_invariant_state_from_the_kernel_in_metadata(self, tmp_path):
++        """The end-to-end line the invariant batch left untested: a wired kernel reaches the state."""
++        from iterate_harness.defensive.invariants import InvariantReport
++        from iterate_harness.defensive.kernel import DEFENSIVE_KERNEL_KEY
++        from iterate_harness.iterate.loop_policy import ITERATE_STATE_KEY
++        from iterate_harness.tools.iterate_tools import IterateReviewInput
++
++        class _Kernel:
++            last_invariant_report = InvariantReport(passed=True, checks_run=2)
++
++        context = make_context(tmp_path)
++        context.metadata[DEFENSIVE_KERNEL_KEY] = _Kernel()
++        await run_tool(
++            IterateReviewTool(),
++            IterateReviewInput(
++                operation="aggregate",
++                rounds=[{"round": 1, "findings": [FINDING]}],
++                max_review_rounds=2,
++            ),
++            context,
++        )
++        assert context.metadata[ITERATE_STATE_KEY]["invariant_state"] == "pass"
++
++    async def test_aggregate_omits_invariant_state_without_a_kernel(self, tmp_path):
++        from iterate_harness.iterate.loop_policy import ITERATE_STATE_KEY
++        from iterate_harness.tools.iterate_tools import IterateReviewInput
++
++        context = make_context(tmp_path)
++        await run_tool(
++            IterateReviewTool(),
++            IterateReviewInput(
++                operation="aggregate",
++                rounds=[{"round": 1, "findings": [FINDING]}],
++                max_review_rounds=2,
++            ),
++            context,
++        )
++        assert "invariant_state" not in context.metadata[ITERATE_STATE_KEY]
++
+     async def test_aggregate_rejects_malformed_findings(self, tmp_path):
+         from iterate_harness.tools.iterate_tools import IterateReviewInput
+ 

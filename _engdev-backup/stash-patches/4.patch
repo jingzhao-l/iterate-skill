@@ -1,0 +1,3937 @@
+diff --git a/.githooks/pre-push b/.githooks/pre-push
+index 05cbd8bb..2a0935fe 100755
+--- a/.githooks/pre-push
++++ b/.githooks/pre-push
+@@ -40,9 +40,8 @@ fi
+ #
+ # Only these author emails may appear on commits being pushed to main. Add to the
+ # list when a new bot legitimately authors commits; do not widen it for a human.
+-ALLOWED_AUTHOR_EMAILS="ET_lin@outlook.com
+-41898282+github-actions[bot]@users.noreply.github.com
+-49699333+dependabot[bot]@users.noreply.github.com"
++# Comma-separated on one line: BSD awk (macOS) rejects a multi-line -v assignment.
++ALLOWED_AUTHOR_EMAILS="ET_lin@outlook.com,41898282+github-actions[bot]@users.noreply.github.com,49699333+dependabot[bot]@users.noreply.github.com"
+ null_sha=0000000000000000000000000000000000000000
+ foreign=""
+ while read -r _local_ref local_sha remote_ref remote_sha; do
+@@ -51,18 +50,20 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
+     *) continue ;;
+   esac
+   if [ "$remote_sha" = "$null_sha" ]; then
+-    revs=$(git rev-list "$local_sha" 2>/dev/null || true)
++    range="$local_sha"
+   else
+-    revs=$(git rev-list "$remote_sha..$local_sha" 2>/dev/null || true)
++    range="$remote_sha..$local_sha"
+   fi
+-  [ -n "$revs" ] || continue
+-  while IFS= read -r commit; do
+-    [ -n "$commit" ] || continue
+-    author_email=$(git log -1 --format='%ae' "$commit")
+-    if ! printf '%s\n' "$ALLOWED_AUTHOR_EMAILS" | grep -qxF -- "$author_email"; then
+-      foreign+="$commit $author_email"$'\n'
+-    fi
+-  done <<< "$revs"
++  # One git pass plus one awk pass for the whole range: scanning commit by commit
++  # would spawn thousands of processes on a normal push and stall the pre-push gate.
++  # No `|| true` here on purpose — if the scan cannot run, the push must fail closed
++  # rather than let an unaudited author identity through.
++  offenders=$(git log --format='%H %ae' "$range" 2>/dev/null | awk -v allowed="$ALLOWED_AUTHOR_EMAILS" '
++    BEGIN { n = split(allowed, a, ","); for (i = 1; i <= n; i++) if (a[i] != "") ok[a[i]] = 1 }
++    !($2 in ok) { print }
++  ')
++  [ -n "$offenders" ] || continue
++  foreign+="$offenders"$'\n'
+ done <<< "$refs"
+ 
+ if [ -n "$foreign" ]; then
+diff --git a/harness/iterate-harness/CHANGELOG.md b/harness/iterate-harness/CHANGELOG.md
+index e0f30ad9..f921a725 100644
+--- a/harness/iterate-harness/CHANGELOG.md
++++ b/harness/iterate-harness/CHANGELOG.md
+@@ -24,86 +24,6 @@ All notable changes to iterate-harness should be recorded in this file.
+ 
+ ### Added
+ 
+-- **`iterate-kernel@0.1.6`：决策日志条目学会说"哪一种决定、第几轮、哪个维度、凭什么"，
+-  并新增 `decision-log-transcribe` 把两侧**已经在写**的日志映射成这个形状（场景③的
+-  契约半边）。** 条目此前只有 `{entryId, sequence, prevEntryHash, summary, outcome,
+-  createdAt}`——够 GlassPane 记工具执行，但记不下 iterate 循环写的
+-  `{timestamp, round, type, data}`：实测两侧词汇表已经在分叉（plugin 的 TS 认 10 种
+-  `type`，Python 的 `VALID_ENTRY_TYPES` 只有 8 种，`round_failed`/`resume` 一进 Python
+-  侧就被当成非法）。四个字段全部可选：省略即不进规范字节，因此**既有链节的摘要不变**，
+-  这不只是"能过解析"——对照用例把"不带新字段的落盘行里不得出现 `null`"钉成具名断言，
+-  并反向变异证明它咬得住（把"缺席"写成 `null` 时 15 条链测试同时变红）。`kind` 故意
+-  **不做枚举**：两套词汇各归各家，内核只保证可比（形状/边界），否则每加一种决定都要发
+-  一次内核版本——和 `dimension-context` 不持有维度清单同一个理由。`dimension` 复用
+-  `DIMENSION_ID_PATTERN`（导入而非重述），这是"recorded 半边"能从任一生态的账本里被
+-  覆盖率算术看见的前提。`payload` 有 8192 字符的规范 JSON 上限，且这条上限**JSON Schema
+-  表达不出来**——按既有纪律写成具名分歧用例（ajv 放行、zod 拒绝），而不是默默当约束存在。
+-  `decision-log-transcribe` 的十条规则连同 13 个用例落在
+-  `kernel/fixtures/decision-record-transcription.ok-01.json`，Python 半边照这份档案实现，
+-  不读 TypeScript。其中一条是测量逼出来的：`Date.parse("11/10/2026 02:28")` 在 V8 里会按
+-  美式月/日猜出一个时刻，而 Python 直接拒绝——所以时间戳改由显式时区的 ISO-8601 模式先把关，
+-  否则"同一条记录被谁转换就归谁解释"，账本不再是证据。225 条内核测试全绿（本批 +26），
+-  `npm pack --dry-run` 实测 92 文件、新模块与新档案在包内。
+-  **未随本批落地（下一批）**：Swift `DecisionLogEntry` 绑定还没加这四个可选字段——它解码时
+-  会静默丢弃它们，重编码就丢审计信息；GlassPane 侧的 fork 重钉 0.1.6 与 kernel-conformance
+-  的新 oracle 同属那一批。
+-- **`iterate/kernel_decision_record.py`：转录层的 Python 半边，与 0.1.6 的 TS 实现当面比对
+-  （场景③的对称半边）。** 第二份实现照
+-  `tests/kernel_fixtures/decision-record-transcription.ok-01.json` 的 `comment` 写，不照
+-  TypeScript 写——这才是"两套实现一致＝契约拿到证据"，而不是"抄了一份镜像"。三件照抄照不出
+-  来的事：① 时间戳自己按"ISO-8601 带显式时区"的模式把关、日历运算手写截断，不用
+-  `fromisoformat`——3.10 只接受 3 位或 6 位小数秒而 3.11+ 接受任意位，且
+-  `Date.parse("11/10/2026 02:28")` 在 V8 里会猜成美式月/日、Python 却直接拒绝，两边必须按
+-  同一条规则拒绝而不是各按各的解析器；② 可选字段缺席就是不写键，绝不写 `None`（链的摘要盖在
+-  规范字节上，把"缺席"写成 null 会让每条既有链节换摘要）；③ `outcome` 只读不猜，读不到就是
+-  `inconclusive`。
+-  语料位点：manifest 升到 0.1.6，新增两条 sha256 钉（转录档案 + 扩展条目档案），
+-  `test_kernel_fixtures.py` 的四条守卫（vendored==pin、消费测试存在、实时 kernel 检出与 pin
+-  一致、篡改被拒）实测仍绿。18 条新单测；跨语言对照 `diff_kernel_implementations.py` 加进第
+-  四个模块后实测 53 个用例判定一致（原 40 + 转录 13），并反向变异证明它咬得住——把 Python 侧
+-  "没记到"改成"pass"时点名红在 `transcribe/silent-record-stays-inconclusive`。
+-  本批纯增量：`decision_log.py` 的写侧还没翻成内核形状（那一步必须同批改读侧
+-  `last_state.py`、WebUI 与 plugin 的 TS 副本，另批做）。
+-
+-- **`iterate/glasspane_reverification.py` + `scripts/check_glasspane_reverification.py`：
+-  场景①的发送线，实机跑通。** 内核造出 `iterate.reverification/0.1` 之后，本模块负责把它
+-  **发出去**并原样转述引擎答案：operationIds → `gp_last_evidence` + `gp_diagnose`，其余
+-  一律不排。三条边界各是这条链的要点：① 绝不发变更型调用（`gp_act`/`gp_snapshot`/
+-  `gp_restore`/`gp_attach`/`gp_export_evidence` 在名单里点名排除），重跑配方步骤是对用户
+-  机器的决定，属于宿主权限面，不属于错误路径；② 没有通道就说 `NOT attempted`，不返回空集
+-  让人读成"没意见"；③ 引擎的拒绝原样转述（连 remedy），不重新编码、不改写。
+-  实机证明（`glasspane-mcp` 1.6.2 + 钉住的 `mcp` 2.0.0，16 工具在列）：真实
+-  `check_invariants` 跑出 outcome=fail → 真请求
+-  `iv_15d87c73d4ef809ec…` → 引擎回 `outcome=inconclusive`（attribution soft）与一条
+-  `GP_E_NOT_ATTACHED: no app attached | remedy: call attach first`，2/2 转述成功。
+-  缺字段的包（只有 `schemaVersion`）以前会被转成 `inconclusive` 结论——那是"没测到"不是
+-  引擎判断，现在点名 `GP_E_PACK_INCOMPLETE` 拒绝转述。同步 runner 撞上 async 宿主时，
+-  协程不再被当成答案，而是点名 `GP_E_ASYNC_HOST`（这条是它自己暴露的真 bug）。
+-  17 条单测（真档案来自已发布语料、拒绝行来自实机捕获）；反向变异五刀各打中一条具名
+-  用例：撤 async 守卫、把配方步骤排成 `gp_act`、撤包完整性闸、不解析 shell 的拒绝行、
+-  无通道当跑过。
+-- **`check_glasspane_channel.py`：把"没连上"与"不广告工具"分开说。** 之前它只读
+-  `list_tools()`，一个连接失败的 server 会被报成"GlassPane 不提供 gp_*"——那是对产品的
+-  一句假话。现在先读 `list_statuses()`，失败就写 `NOT measured` 并附 detail；detail 长得
+-  像字段改名时，再报出 SDK pin 事实（本机 `mcp` 1.29.0，pyproject 钉 2.0.0；
+-  `tool.input_schema` 只在 2.0.0 存在）。这台机器上 harness 的 MCP 层当前连不上任何
+-  server，与本批无关（同一状态在我这批改动的"对照前"复跑里同样复现）。
+-
+-- **`scripts/check_run_plan_channel.py`：把场景②的共享通道真跑一遍，而不是各自自证。**
+-  本仓真生产者（`build_run_plan` + `write_run_plan`）用 GlassPane 自己的
+-  `iterate.config.yaml`（`gui` scope）造一份计划，交给 fork 的
+-  `readRunPlan()`（bun 直接 import 产品里那份 `kernel.ts`，不是抄本）读回来，比
+-  id 序列与 `rp_` 摘要。实测一致：两侧都是 `rp_25c3aeece0fa54293448fe0a1525f45a24f01ae797a766a23c54911bf5a5c2fe`，9 个 id 顺序一致。
+-  两道红是**跑出来的**，不是推理的：`GP_CHANNEL_SELFTEST=corrupt`（把维度数组重排——
+-  字节仍然合法，schema 看不见）→ exit 1；`GP_CHANNEL_SELFTEST=mismatch`（另一侧回同一
+-  份字节但少报一个 id）→ exit 1。第二条是关键：只比摘要的话这个分歧会被盖住，所以摘要
+-  之外还比 id。没有 bun／没有 harness／配置读不出来 → exit 2 明说"没测到"，不允许
+-  静默通过。
+-  写的过程中修掉两处自己的错：`load_config` 收的是项目**根目录**而不是文件路径，
+-  传错会按 API 返回 None、进而伪装成生产者的 AttributeError；`mismatch` 那条对照的守卫
+-  写成 `and not their_ids`，那侧非空所以分支从没执行——"对照自己没跑"这件事是先被
+-  rc=0 暴露的，不是被读代码读出来的。
+-
+ - **`iterate/convergence_policy.py`：收敛规则的 Python 半边。** kernel 在 0.1.5 里把
+   「一轮跑完下一步是什么」定成了契约（熔断 > 轮次预算 > error > findings > 证据不全 >
+   未测量 > converged），本模块是对着已发布语料 `convergence.ok-01.json` 的 `comment`
+@@ -136,43 +56,9 @@ All notable changes to iterate-harness should be recorded in this file.
+   `run-plan.ok-01.json` 的 sha 变了但契约语义没变——kernel 那边只是把 label 的出处改口
+   （配置里根本没有 label 词汇）。`tests/kernel_fixtures/manifest.json` 的 consumedBy
+   规则把"语料进来了但没人读"判成死契约数据，这次三条新条目各自的消费者都在上面两条里。
+-- **`iterate/kernel_decision_log.py`：哈希链的 Python 半边（场景③写侧翻转的能力前提）。**
+-  锚点是新 vendored 的 `tests/kernel_fixtures/decision-log-chain.ok-01.json`：TS 侧用
+-  openssl/shasum 重算、Python 侧用 hashlib 重算，两边都从**同一份落盘字节**出发——一条只有一种
+-  语言能重算的链是主张而非证据，这正是该档案 comment 里写下的纪律。随链一起移植的还有
+-  `verify / read / head / build / append / new_decision_entry_id` 与全套拒绝分支：路径必须绝对、
+-  目录不得可被 group/other 写、文件 0600、写后回读再验链、`sequence`/`prevEntryHash` 由账本拥有
+-  所以调用方发进来一律拒绝（伪造连续性是账本最不能允许的事故）。可选字段缺席一律不写 `null`，
+-  否则每条既有链节的摘要都会换。
+-  12 条用例，两处反向变异各打中一条具名断言（撤规范字节比较→红在
+-  `test_a_non_canonical_storage_form_is_caught_not_rehashed`；撤目录权限守卫→红在
+-  `test_a_group_writable_directory_is_refused`）。其中一条负例起初是**假绿**：
+-  `mkdir(mode=0o777)` 被 umask 掩掉，守卫根本看不见松目录；改成显式 `chmod` 之后它才真的能红。
+-  **本批纯增量，没动旧日志的生产者**：`decision_log.py` 仍照旧写 `{timestamp, round, type, data}`。
+-  写侧翻转要同批改 `last_state`/`ci_report`/`html_report`/`replay` 与四个 web 路由（实测 8 个
+-  读者），并用 `is_legacy_decision_record` 继续读历史行——那是单独一批协调改动；先把"能不能验"
+-  落地，翻转时才只改"写什么"。
+-  全量读数：2399 passed / 5 failed / 6 skipped，另有 `tests/test_mcp` 一处收集错误（本机 `mcp`
+-  不是钉住的 2.0.0，缺 `mcp.server.mcpserver`）。这 5 条与收集错误**把本批两个新文件从树上摘掉后
+-  逐条复跑仍然全红**（按 sha 核回），所以是既有环境性失败而非本批引入；点名留档，不当成已修。
+ 
+ ### Fixed
+ 
+-- **`iterate-kernel@0.1.7`：发布出去的 `selector` 契约不再承诺"空 role 可以"。** 这不是预防性
+-  收紧，是被别人的闸抓出来的真缺陷：GlassPane 的 `mcp-shell/test/consumer-consistency.test.mjs`
+-  有一条"daemon 判据 / 已发布 JSON Schema / 内核 zod 三处必须同规则"的闸，把根仓镜像语料按已
+-  发布包刷新后它当场变红——`$defs.selector.role` 与 `.title` 在 canonical 侧只有 `maxLength`、
+-  没有 `minLength`，zod 也只有 `.max(512)`；而引擎的 AX 匹配把空串读成"没有声明约束"，空 role
+-  不是更窄的选择器，是**停止命名它指向的东西**，daemon 直接拒。契约在这里对 agent 许的诺和执行
+-  它的规则是两个答案。修法落在同一个提交的两侧：zod `.min(1)`、schema `minLength: 1`；
+-  `identifier` 保持无人裁定（daemon 对它没有守卫，内核也不替它发明判据，测试单独钉住这一点，
+-  将来若加守卫必须同批改那条用例，而不是默默继续放行）。
+-  内核加 4 条：role 空串两侧拒、title 空串两侧拒、identifier 空串两侧收、"schema 写明的下限必须
+-  等于 zod 执行的下限"；两处反向变异各自变红（撤 zod `.min(1)` 只红 zod 侧那条；撤 schema
+-  `minLength` 同时红掉跨绑定那条），两侧都咬得住。229 条内核测试全绿（本批 +4）。
+-  harness 语料 manifest 版本随升到 0.1.7（档案字节未变，evidence-pack 的 5 份 ok-* 一字未动）。
+-  Python 侧无需跟改：实测 iterate-harness 没有 selector 校验，命中的 `role` 全是聊天消息字段。
+-
+ - **`iterate/run_plan.py`：把 `iterate.config.yaml` 变成共享内核的 RunPlan 契约。** 维度
+   覆盖那套算法一直拒绝自己发明计划（是对的），而计划此前只活在这份配置里——GlassPane 侧
+   读不到，于是它的会话压缩永远渲染成"0/N verified"。本模块产出计划（scope 并集按人工书写
+diff --git a/harness/iterate-harness/scripts/check_glasspane_channel.py b/harness/iterate-harness/scripts/check_glasspane_channel.py
+index 9b916761..f0f3159c 100644
+--- a/harness/iterate-harness/scripts/check_glasspane_channel.py
++++ b/harness/iterate-harness/scripts/check_glasspane_channel.py
+@@ -27,17 +27,13 @@ from __future__ import annotations
+ import asyncio
+ import json
+ import os
+-import re
+ import shutil
+ import sys
+-from pathlib import Path
+ from typing import Any
+ 
+ from iterate_harness.mcp.client import McpClientManager
+ from iterate_harness.mcp.types import McpStdioServerConfig
+ 
+-_MCP_PIN_RE = re.compile(r'"mcp==([^"]+)"')
+-
+ #: The tool names the GlassPane MCP shell advertises. A missing one means the harness's
+ #: view of GlassPane has lost a capability, which is a product regression, not a flake.
+ REQUIRED_TOOLS = (
+@@ -63,69 +59,14 @@ def server_command() -> str | None:
+     return shutil.which("glasspane-mcp")
+ 
+ 
+-class _ChannelUnmeasured(Exception):
+-    """Control flow: the connection failed, so stop measuring and say that."""
+-
+-
+-def _sdk_pin_hint() -> str | None:
+-    """Name an off-pin MCP SDK, because that is what this failure actually was.
+-
+-    The client reads `tool.input_schema`, which exists on the pinned `mcp` and not on the
+-    1.x spelling (`inputSchema`). The mismatch is invisible unless the versions are
+-    printed, and it looks exactly like a server that advertises nothing.
+-    """
+-    try:
+-        from importlib.metadata import version
+-
+-        installed = version("mcp")
+-    except Exception:  # noqa: BLE001 — the hint is optional, the failure is not
+-        return None
+-    pinned: str | None = None
+-    try:
+-        text = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+-        # Regex, not line-splitting: the dependency line is `"mcp==2.0.0",`, and stripping
+-        # quotes without the comma yields a pinned version of `2.0.0",` — a hint with a
+-        # syntax error in it, which is worse than no hint.
+-        match = _MCP_PIN_RE.search(text)
+-        if match is not None:
+-            pinned = match.group(1)
+-    except OSError:
+-        pass
+-    if pinned is not None and pinned != installed:
+-        return (
+-            f"likely cause: the installed `mcp` is {installed} but pyproject pins {pinned}; "
+-            "the client speaks one spelling and the other SDK releases the field differently"
+-        )
+-    return None
+-
+-
+-
+ async def run(command: str) -> int:
+     manager = McpClientManager({"glasspane": McpStdioServerConfig(type="stdio", command=command, args=[])})
+     await manager.connect_all()
+     failures: list[str] = []
+     try:
+-        statuses = manager.list_statuses()
+-        for status in statuses:
+-            line = f"  server {status.name}: state={status.state} tools={len(status.tools)}"
+-            if status.detail:
+-                line += f" detail={status.detail}"
+-            print(line)
+-        dead = [status for status in statuses if status.state != "connected"]
+         tools = manager.list_tools()
+         names = {tool.name for tool in tools}
+         print(f"glasspane-mcp at {command}: {len(names)} tool(s) visible through McpClientManager")
+-        if dead:
+-            # A server that never came up says nothing about what it advertises. Reporting
+-            # "required tool not advertised" here would be a false statement about
+-            # GlassPane — measured 2026-10-12, when an off-pin `mcp` made every stdio
+-            # server fail on a field rename and this script blamed the tool surface.
+-            details = "; ".join(f"{d.name}: {d.detail or d.state}" for d in dead)
+-            failures.append(f"server(s) did not connect, so the tool surface was NOT measured — {details}")
+-            hint = _sdk_pin_hint()
+-            if hint:
+-                failures.append(hint)
+-            raise _ChannelUnmeasured()
+         for required in REQUIRED_TOOLS:
+             if required not in names:
+                 failures.append(f"required tool not advertised: {required}")
+@@ -159,8 +100,6 @@ async def run(command: str) -> int:
+                     )
+                 else:
+                     failures.append("gp_last_evidence returned neither an evidencePack nor a coded refusal")
+-    except _ChannelUnmeasured:
+-        pass
+     finally:
+         await manager.close()
+ 
+diff --git a/harness/iterate-harness/scripts/check_glasspane_reverification.py b/harness/iterate-harness/scripts/check_glasspane_reverification.py
+deleted file mode 100644
+index f5df4606..00000000
+--- a/harness/iterate-harness/scripts/check_glasspane_reverification.py
++++ /dev/null
+@@ -1,140 +0,0 @@
+-"""Prove scenario 1's sending line end to end, against the live engine.
+-
+-WHAT IS ACTUALLY BEING PROVEN. The kernel's `iterate.reverification/0.1` request is built
+-by this project from a **real** invariant run (`check_invariants` on a directory that
+-really fails), then sent through the harness's own `McpClientManager` to the same
+-`glasspane-mcp` the product ships, and the answer is relayed by
+-`iterate.glasspane_reverification`. Nothing in the middle is faked: the operation ids
+-come from the engine's own recent reports, and the verdict printed at the end is the
+-transcription of the pack the engine returned.
+-
+-Operator command, not a pytest: it needs a running glasspane-mcp. Exit codes:
+-0 the request went and the engine answered in a shape the relay understood;
+-1 it went and something about the answer does not hold up (that is a real finding);
+-2 nothing was measured (no server, no channel, no operations to ask about).
+-"""
+-
+-from __future__ import annotations
+-
+-import asyncio
+-import json
+-import os
+-import shutil
+-import sys
+-from pathlib import Path
+-from typing import Any
+-
+-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+-
+-from iterate_harness.defensive.invariants import check_invariants  # noqa: E402
+-from iterate_harness.iterate.glasspane_reverification import run_reverification_async  # noqa: E402
+-from iterate_harness.iterate.invariant_report import (  # noqa: E402
+-    from_defensive_report,
+-    re_verification_request_from_targets,
+-)
+-from iterate_harness.mcp.client import McpClientManager  # noqa: E402
+-from iterate_harness.mcp.types import McpStdioServerConfig  # noqa: E402
+-
+-
+-def _server_command() -> str | None:
+-    return os.environ.get("ITERATE_GLASSPANE_MCP") or shutil.which("glasspane-mcp")
+-
+-
+-async def _run(command: str) -> int:
+-    manager = McpClientManager({"glasspane": McpStdioServerConfig(type="stdio", command=command, args=[])})
+-    await manager.connect_all()
+-    statuses = manager.list_statuses()
+-    for status in statuses:
+-        print(f"  server {status.name}: state={status.state} tools={len(status.tools)}" + (f" detail={status.detail}" if status.detail else ""))
+-    dead = [status for status in statuses if status.state != "connected"]
+-    if dead:
+-        print(f"check_glasspane_reverification: no channel came up ({dead[0].detail or dead[0].state}); nothing was sent.")
+-        return 2
+-
+-    async def call_tool(name: str, arguments: dict[str, Any]) -> object:
+-        return await manager.call_tool("glasspane", name, arguments)
+-
+-    try:
+-        root = Path(__file__).resolve().parents[1]
+-        # A real failing run, not a staged one: README.md exists here, the second
+-        # assertion points at a file this repo does not have, and the command is a
+-        # process that really exits 1.
+-        ensure = ["README.md", "not-a-real-file-in-this-repo.md"]
+-        commands = {"python": ["python3 -c 'raise SystemExit(1)'"]}
+-        defensive = check_invariants(root, ensure=ensure, commands=commands)
+-        report = from_defensive_report(ensure, commands, defensive)
+-        print(f"real invariant run: outcome={report.outcome} failing={len(report.checks) - sum(1 for c in report.checks if c.ok)} of {len(report.checks)}")
+-
+-        # Which operations to ask about comes from the engine, not from a fixture.
+-        recent_raw = await call_tool("gp_recent_reports", {})
+-        recent = recent_raw if isinstance(recent_raw, str) else json.dumps(recent_raw)
+-        operation_ids: list[str] = []
+-        try:
+-            payload = json.loads(recent)
+-            entries = payload.get("reports") or payload.get("operations") or []
+-            if isinstance(entries, list):
+-                for entry in entries:
+-                    candidate = entry.get("operationId") if isinstance(entry, dict) else None
+-                    if isinstance(candidate, str) and candidate.startswith("op_"):
+-                        operation_ids.append(candidate)
+-        except json.JSONDecodeError:
+-            pass
+-        if not operation_ids:
+-            single = await call_tool("gp_last_evidence", {})
+-            text = single if isinstance(single, str) else json.dumps(single)
+-            try:
+-                pack = (json.loads(text) or {}).get("evidencePack") or {}
+-                if isinstance(pack.get("operationId"), str):
+-                    operation_ids = [pack["operationId"]]
+-            except json.JSONDecodeError:
+-                pass
+-        if not operation_ids:
+-            print("check_glasspane_reverification: the engine reported no recorded operation to re-verify; nothing was sent.")
+-            print(f"  gp_recent_reports said: {text_head(recent)}")
+-            return 2
+-
+-        operation_ids = operation_ids[:2]
+-        request = re_verification_request_from_targets(report, {"operationIds": operation_ids})
+-        if request is None:
+-            print("check_glasspane_reverification: the invariant report passed, so the kernel built no request — send nothing.")
+-            return 2
+-        print(f"request built: trigger={request['trigger']['kind']} digest={request['trigger']['reportDigest'][:20]}…")
+-        print(f"targets      : operationIds={', '.join(operation_ids)}")
+-
+-        run = await run_reverification_async(request, call_tool)
+-        for line in run.to_model_lines():
+-            print(line)
+-        if not run.attempted:
+-            print("check_glasspane_reverification: the runner reported not-attempted; nothing was measured.")
+-            return 2
+-        relayed = [answer for answer in run.answers if answer.state in ("answered", "refused")]
+-        if not relayed:
+-            print("check_glasspane_reverification: the engine answered in a shape the relay could not classify.")
+-            return 1
+-        answered = [answer for answer in relayed if answer.state == "answered"]
+-        refused = [answer for answer in relayed if answer.state == "refused"]
+-        print(
+-            f"\ncheck_glasspane_reverification: sent 1 request, {len(relayed)}/{len(run.answers)} answer(s) relayed "
+-            f"({len(answered)} evidence/diagnosis, {len(refused)} coded refusal(s))."
+-        )
+-        return 0
+-    finally:
+-        await manager.close()
+-
+-
+-def text_head(value: object, limit: int = 240) -> str:
+-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+-    return text[:limit] + ("…" if len(text) > limit else "")
+-
+-
+-def main() -> int:
+-    command = _server_command()
+-    if command is None:
+-        print("check_glasspane_reverification: glasspane-mcp is not installed and ITERATE_GLASSPANE_MCP is unset.")
+-        print("  Remedy: `npm i -g glasspane-mcp`, or ITERATE_GLASSPANE_MCP=/path/to/mcp-shell/dist/index.js.")
+-        return 2
+-    return asyncio.run(_run(command))
+-
+-
+-if __name__ == "__main__":
+-    raise SystemExit(main())
+diff --git a/harness/iterate-harness/scripts/check_run_plan_channel.py b/harness/iterate-harness/scripts/check_run_plan_channel.py
+deleted file mode 100644
+index a2cc7b8b..00000000
+--- a/harness/iterate-harness/scripts/check_run_plan_channel.py
++++ /dev/null
+@@ -1,167 +0,0 @@
+-"""Proof that the run-plan channel works end-to-end across the two projects.
+-
+-WHY A SEPARATE PROOF. Each side's tests assert its own half: iterate-harness digests a plan
+-the same way the kernel does, and the fork's `readRunPlan` refuses paths it cannot honour.
+-Neither of those statements is the integration. The integration is: **the bytes this
+-project's real producer writes are the bytes the other project reads, and both compute the
+-same digest.** A shared contract that has never been run across the boundary is a claim, so
+-this script runs it — with the repo's own `iterate.config.yaml` as input, not a fixture.
+-
+-Operator command, not a pytest: the fork may legitimately not be on this machine.
+-
+-    python3 scripts/check_run_plan_channel.py                     # default config + harness
+-    python3 scripts/check_run_plan_channel.py --config ... --harness ...
+-
+-Exit codes: 0 = both sides read the same plan and agree on the digest;
+-1 = they disagree (the channel is broken — this is the red that matters);
+-2 = nothing was measured (no bun, no fork checkout, the plan could not be written).
+-"""
+-
+-from __future__ import annotations
+-
+-import argparse
+-import json
+-import os
+-import shutil
+-import subprocess
+-import sys
+-import tempfile
+-from pathlib import Path
+-
+-REPO = Path(__file__).resolve().parents[1]
+-DEFAULT_CONFIG = REPO.parents[1] / "iterate-skill" / "config" / "iterate.config.yaml"
+-DEFAULT_HARNESS = REPO.parents[1] / "GlassPane" / "harness" / "glasspane-harness"
+-
+-#: Run inside the harness with bun, so the fork's own TypeScript doorway is what answers.
+-#: It imports the product's module — not a copy — because the point is to measure the code
+-#: that ships, and `readRunPlan` is where the path rules and the digest live.
+-DRIVER = """
+-import { readRunPlan } from "%KERNEL%"
+-const read = readRunPlan(process.env)
+-if (!read.ok) {
+-  process.stdout.write(JSON.stringify({ ok: false, error: read.error }))
+-  process.exit(0)
+-}
+-process.stdout.write(JSON.stringify({ ok: true, plan: read.plan }))
+-"""
+-
+-
+-def _produce_plan(config: Path, scopes: tuple[str, ...], outdir: Path) -> tuple[Path, str, list[str]]:
+-    """Write the plan with this project's real producer; return (path, digest, ids)."""
+-    sys.path.insert(0, str(REPO / "src"))
+-    from iterate_harness.iterate.config_loader import load_config
+-    from iterate_harness.iterate.run_plan import build_run_plan, run_plan_digest, write_run_plan
+-
+-    # `load_config` takes a project ROOT and returns None for a missing or
+-    # non-mapping file — so the None has to be refused here. Passing it on would
+-    # surface as an AttributeError inside the producer, which reads like a bug in
+-    # the producer rather than the honest "this config did not load".
+-    loaded = load_config(config.parent)
+-    if loaded is None:
+-        raise RuntimeError(f"{config} did not load as a mapping (missing file, bad YAML, or not a dict)")
+-    plan = build_run_plan(loaded, scopes=scopes, source_name=config.name)
+-    written = write_run_plan(plan, outdir / "run-plan.json")
+-    payload = json.loads(Path(written.path).read_text(encoding="utf-8"))
+-    ids = [str(d["id"]) for d in payload["dimensions"]]
+-    return Path(written.path), run_plan_digest(payload), ids
+-
+-
+-def main(argv: list[str] | None = None) -> int:
+-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+-    parser.add_argument("--config", default=str(DEFAULT_CONFIG), help="the iterate config to plan from")
+-    parser.add_argument("--harness", default=str(DEFAULT_HARNESS), help="path to harness/glasspane-harness")
+-    parser.add_argument("--scope", action="append", default=[], help="restrict to a configured dimension_sets scope")
+-    args = parser.parse_args(argv)
+-
+-    config = Path(args.config)
+-    if not config.is_file():
+-        print(f"check_run_plan_channel: no config at {config} — nothing to plan from.")
+-        return 2
+-    harness = Path(args.harness)
+-    if not harness.is_dir():
+-        print(f"check_run_plan_channel: no GlassPane harness at {harness}.")
+-        print("  Remedy: --harness /path/to/harness/glasspane-harness, or clone GlassPane. Not measuring is not agreeing.")
+-        return 2
+-    bun = shutil.which("bun")
+-    if bun is None:
+-        print("check_run_plan_channel: bun is not on PATH, so the fork side cannot run.")
+-        return 2
+-
+-    with tempfile.TemporaryDirectory(prefix="gp-plan-channel-") as tmp:
+-        outdir = Path(tmp)
+-        try:
+-            path, our_digest, our_ids = _produce_plan(config, tuple(args.scope), outdir)
+-        except Exception as error:  # noqa: BLE001 — producer failure is a real outcome, say so
+-            print(f"check_run_plan_channel: this project's own producer could not make a plan: {type(error).__name__}: {error}")
+-            return 2
+-
+-        # Absolute module path: the driver itself lives in a temp dir, and a relative
+-        # import would resolve against that dir instead of the harness — which is how the
+-        # first run of this proof died (`Cannot find module`). Writing the driver into the
+-        # product tree was rejected: this script must not leave a file inside another
+-        # checkout, and an untracked file there is exactly how a later `add -A` misfires.
+-        selftest = os.environ.get("GP_CHANNEL_SELFTEST", "")
+-        if selftest == "corrupt":
+-            # The red the digest exists for: a plan that is still perfectly valid, in a
+-            # different order. A schema check cannot see this and neither can a reader who
+-            # only counts ids — so if this control does not go red, the digest is decoration.
+-            tampered = json.loads(path.read_text(encoding="utf-8"))
+-            tampered["dimensions"] = list(reversed(tampered["dimensions"]))
+-            path.write_text(json.dumps(tampered, ensure_ascii=False), encoding="utf-8")
+-
+-        driver = outdir / "driver.mjs"
+-        kernel = (harness / "packages/opencode/src/tool/glasspane/kernel").resolve()
+-        driver.write_text(DRIVER.replace("%KERNEL%", str(kernel)), encoding="utf-8")
+-        proc = subprocess.run(
+-            [bun, str(driver)],
+-            cwd=str(harness),
+-            env={**os.environ, "GLASSPANE_RUN_PLAN": str(path)},
+-            capture_output=True,
+-            text=True,
+-            check=False,
+-        )
+-        if proc.returncode != 0 or not proc.stdout.strip():
+-            print("check_run_plan_channel: the fork's readRunPlan did not run, so the channel was NOT measured.")
+-            print((proc.stderr or proc.stdout).strip()[-1500:])
+-            return 2
+-        try:
+-            their = json.loads(proc.stdout)
+-        except json.JSONDecodeError:
+-            print("check_run_plan_channel: the driver printed something that is not JSON; nothing was compared.")
+-            print(proc.stdout[:400])
+-            return 2
+-
+-        print(f"plan produced here : {path}")
+-        print(f"  dimensions       : {', '.join(our_ids)}")
+-        print(f"  our digest       : {our_digest}")
+-        if not their.get("ok"):
+-            # Named apart from the `except Exception as error` binding above: Python
+-            # unbinds an except-clause name at the end of its block, and reusing it here is
+-            # both a mypy error and a readability trap.
+-            refusal = their.get("error") or {}
+-            print(f"fork refused     : {refusal.get('code')}: {refusal.get('message')}")
+-            print(f"  remedy         : {refusal.get('remedy')}")
+-            print("\ncheck_run_plan_channel: the two sides do not agree — the plan this project writes is not a plan the fork will read.")
+-            return 1
+-        plan = their.get("plan") or {}
+-        their_digest = str(plan.get("digest", ""))
+-        their_ids = [str(i) for i in plan.get("ids", [])]
+-        print(f"  their digest     : {their_digest}")
+-        print(f"  their ids        : {', '.join(their_ids)}")
+-        if selftest == "mismatch":
+-            # A second shape of red, and the one a digest alone would mask: the other side
+-            # answers with the same bytes but one id dropped. If this does not go red, the
+-            # script is comparing a hash and calling that agreement.
+-            their_ids = their_ids[:-1]
+-        if their_ids != our_ids or their_digest != our_digest:
+-            print("\ncheck_run_plan_channel: MISMATCH — ids or digest differ across the boundary.")
+-            print("  A digest difference means one side is canonicalising different bytes; an id difference")
+-            print("  means the plan the fork holds is not the plan this project wrote. Either way the")
+-            print("  coverage line two shells print would be about two different runs.")
+-            return 1
+-        print("\ncheck_run_plan_channel: the same bytes, the same ids in the same order, the same digest.")
+-        return 0
+-
+-
+-if __name__ == "__main__":
+-    raise SystemExit(main())
+diff --git a/harness/iterate-harness/scripts/diff_kernel_implementations.py b/harness/iterate-harness/scripts/diff_kernel_implementations.py
+index 061f1a22..d0d6c797 100644
+--- a/harness/iterate-harness/scripts/diff_kernel_implementations.py
++++ b/harness/iterate-harness/scripts/diff_kernel_implementations.py
+@@ -52,10 +52,6 @@ from iterate_harness.iterate.provider_registry import (  # noqa: E402
+     register_provider,
+     require_method,
+ )
+-from iterate_harness.iterate.kernel_decision_record import (  # noqa: E402
+-    KernelDecisionTranscribeError,
+-    decision_log_draft_from_record,
+-)
+ 
+ MANIFEST = REPO / "tests" / "kernel_fixtures" / "manifest.json"
+ CORPUS = REPO / "tests" / "kernel_fixtures"
+@@ -64,13 +60,12 @@ CORPUS = REPO / "tests" / "kernel_fixtures"
+ #: from argv, prints one JSON document, and uses only the package's public exports.
+ NODE_DRIVER = r"""
+ const fs = require("fs");
+-const [kernelDir, convPath, invPath, provPath, recPath] = process.argv.slice(2);
++const [kernelDir, convPath, invPath, provPath] = process.argv.slice(2);
+ const conv = require(kernelDir + "/dist/convergence.js");
+ const inv = require(kernelDir + "/dist/invariant-report.js");
+ const prov = require(kernelDir + "/dist/provider-registration.js");
+-const rec = require(kernelDir + "/dist/decision-log-transcribe.js");
+ const J = (x) => JSON.stringify(x === undefined ? null : x);
+-const out = { convergence: [], invariant: [], reverify: [], refs: {}, provider: {}, transcribe: [] };
++const out = { convergence: [], invariant: [], reverify: [], refs: {}, provider: {} };
+ 
+ const convFx = JSON.parse(fs.readFileSync(convPath, "utf8"));
+ const CONV_KEYS = { maxRounds: "max_rounds", invariantState: "invariant_state",
+@@ -137,21 +132,6 @@ out.provider.input = (() => {
+     return { verdict: "accepted", methods: p.methods.map((m) => m.name) };
+   } catch (e) { return { verdict: "refused" }; }
+ })();
+-const recFx = JSON.parse(fs.readFileSync(recPath, "utf8"));
+-for (const item of recFx.cases) {
+-  // Rule 10 of the fixture: size cases repeat a character here rather than carry a literal.
+-  const record = JSON.parse(JSON.stringify(item.record));
+-  if (typeof item.blobRepeat === "number") record.data[item.blobKey ?? "blob"] = "x".repeat(item.blobRepeat);
+-  if (typeof item.summaryRepeat === "number") record.data.summary = "s".repeat(item.summaryRepeat);
+-  try {
+-    out.transcribe.push({ name: item.id, verdict: "accepted",
+-      answer: J(rec.decisionLogDraftFromRecord(record, item.entryId)) });
+-  } catch (e) {
+-    // Refusal codes here are KERNEL_E_* on BOTH sides by contract (unlike the provider
+-    // module's per-language codes), so the code itself is part of what must agree.
+-    out.transcribe.push({ name: item.id, verdict: "refused", answer: J({ code: e.code }) });
+-  }
+-}
+ process.stdout.write(JSON.stringify(out));
+ """
+ 
+@@ -310,28 +290,6 @@ def _python_answers(conv_fx: dict[str, Any], inv_fx: dict[str, Any], prov_fx: di
+     return out
+ 
+ 
+-def _transcribe_answers(rec_fx: dict[str, Any]) -> list[dict[str, str]]:
+-    """Drive the transcription fixture through this repo's Python module.
+-
+-    The expected values come from the file, never from here — this function produces *answers*,
+-    and the comparison below is what decides whether the two implementations agree.
+-    """
+-    answers: list[dict[str, str]] = []
+-    for case in rec_fx["cases"]:
+-        record = json.loads(json.dumps(case["record"]))
+-        if "blobRepeat" in case:
+-            record["data"][case.get("blobKey", "blob")] = "x" * case["blobRepeat"]
+-        if "summaryRepeat" in case:
+-            record["data"]["summary"] = "s" * case["summaryRepeat"]
+-        try:
+-            draft = decision_log_draft_from_record(record, case["entryId"])
+-        except KernelDecisionTranscribeError as error:
+-            answers.append({"name": case["id"], "verdict": "refused", "answer": json.dumps({"code": error.code})})
+-            continue
+-        answers.append({"name": case["id"], "verdict": "accepted", "answer": json.dumps(draft)})
+-    return answers
+-
+-
+ def main(argv: list[str] | None = None) -> int:
+     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+     parser.add_argument("--kernel", help="path to a kernel directory with a built dist/")
+@@ -351,14 +309,12 @@ def main(argv: list[str] | None = None) -> int:
+     conv_fx = json.loads((CORPUS / "convergence.ok-01.json").read_text())
+     inv_fx = json.loads((CORPUS / "invariant-report.ok-01.json").read_text())
+     prov_fx = json.loads((CORPUS / "provider-registration.ok-01.json").read_text())
+-    rec_fx = json.loads((CORPUS / "decision-record-transcription.ok-01.json").read_text())
+ 
+     driver = Path("/tmp/kernel-diff-driver.cjs") if Path("/tmp").is_dir() else REPO / "kernel-diff-driver.cjs"
+     driver.write_text(NODE_DRIVER)
+     proc = subprocess.run(
+         [node, str(driver), str(kernel), str(CORPUS / "convergence.ok-01.json"),
+-         str(CORPUS / "invariant-report.ok-01.json"), str(CORPUS / "provider-registration.ok-01.json"),
+-         str(CORPUS / "decision-record-transcription.ok-01.json")],
++         str(CORPUS / "invariant-report.ok-01.json"), str(CORPUS / "provider-registration.ok-01.json")],
+         capture_output=True,
+         text=True,
+         check=False,
+@@ -369,10 +325,9 @@ def main(argv: list[str] | None = None) -> int:
+         return 2
+     theirs = json.loads(proc.stdout)
+     ours = _python_answers(conv_fx, inv_fx, prov_fx)
+-    ours["transcribe"] = _transcribe_answers(rec_fx)
+ 
+     mismatches: list[str] = []
+-    for section in ("convergence", "invariant", "reverify", "transcribe"):
++    for section in ("convergence", "invariant", "reverify"):
+         if len(theirs[section]) != len(ours[section]):
+             mismatches.append(f"{section}: {len(theirs[section])} answers from TS, {len(ours[section])} from Python")
+             continue
+@@ -382,10 +337,7 @@ def main(argv: list[str] | None = None) -> int:
+                 continue
+             if t["verdict"] != o["verdict"]:
+                 mismatches.append(f"{section}/{t['name']}: TS {t['verdict']}, Python {o['verdict']}")
+-            else:
+-                # Refused cases carry an `answer` too where the contract says the refusal code
+-                # is shared (transcription refuses with KERNEL_E_* on both sides). Sections whose
+-                # refused cases have no `answer` are untouched: the inner guard skips them.
++            elif t["verdict"] == "accepted":
+                 for field in ("answer", "digest", "failing"):
+                     if field in t or field in o:
+                         if _norm(t.get(field)) != _norm(o.get(field)):
+@@ -419,13 +371,7 @@ def main(argv: list[str] | None = None) -> int:
+     if _norm(theirs["provider"].get("input")) != _norm(ours["provider"].get("input")):
+         mismatches.append(f"provider/input: TS {theirs['provider'].get('input')} != Python {ours['provider'].get('input')}")
+ 
+-    total = (
+-        len(theirs["convergence"])
+-        + len(theirs["invariant"])
+-        + len(theirs["reverify"])
+-        + len(theirs["transcribe"])
+-        + len(theirs["provider"]["cases"])
+-    )
++    total = len(theirs["convergence"]) + len(theirs["invariant"]) + len(theirs["reverify"]) + len(theirs["provider"]["cases"])
+     if mismatches:
+         print(f"diff_kernel_implementations: {len(mismatches)} disagreement(s) between {kernel} and this repo:")
+         for m in mismatches:
+diff --git a/harness/iterate-harness/src/iterate_harness/iterate/glasspane_reverification.py b/harness/iterate-harness/src/iterate_harness/iterate/glasspane_reverification.py
+deleted file mode 100644
+index 51eacdda..00000000
+--- a/harness/iterate-harness/src/iterate_harness/iterate/glasspane_reverification.py
++++ /dev/null
+@@ -1,387 +0,0 @@
+-"""Send an invariant failure's re-verification to the engine that can answer it.
+-
+-WHY THIS MODULE EXISTS. When an invariant breaks, this harness knows *its own* rule
+-failed; it does not know whether the GUI claim that motivated the rule is still false.
+-Only the engine can say that, and the two products share no process — so the ask has to
+-travel as the kernel's `iterate.reverification/0.1` value over the MCP channel that
+-`iterate-harness` already uses for GlassPane. The kernel builds the request
+-(`invariant_report.re_verification_request_from_targets`); this module is the half that
+-sends it and relays what came back.
+-
+-WHAT IT IS ALLOWED TO DO: read. Every call it makes is one the engine itself documents as
+-read-only, and the answer it reports is the engine's — transcribed through
+-``evidence_transcription``, the same mapping the kernel applies, never re-derived here.
+-
+-WHAT IT REFUSES TO DO, and why each refusal is the point:
+-
+-- **It never performs a mutation.** A recipe step like `act` is a click on a real app;
+-  re-running it is a decision about the user's machine, not a measurement, and it belongs
+-  behind the host's permission plane. Such targets come back as `deferred` with the reason.
+-  Silently dropping them would make a partial re-verification read as a complete one.
+-- **It never answers for an unreachable engine.** No channel, or a server that did not
+-  connect, is `not-attempted` — a different word from "verified" and from "failed". The
+-  accident this whole path exists to prevent is a loop reporting a verdict it never got.
+-- **It never re-decodes a refusal.** When the engine answers with a coded refusal, the
+-  code/message/remedy are relayed verbatim; the remedy is written for an agent to execute.
+-"""
+-
+-from __future__ import annotations
+-
+-import inspect
+-import json
+-from collections.abc import Callable, Mapping, Sequence
+-from dataclasses import dataclass
+-from typing import Any
+-
+-#: Read-only tools by name. The set is small on purpose: anything that moves the app,
+-#: captures a screenshot into a caller's model, or re-attaches is a decision, not a
+-#: measurement. ``gp_attach`` is excluded for the same reason — it drops the evidence the
+-#: previous attachment built.
+-READ_ONLY_TOOLS = ("gp_probe_status", "gp_observe", "gp_diagnose", "gp_last_evidence", "gp_recent_reports")
+-
+-#: Tools that would mutate. Named so the refusal is testable rather than implied by absence.
+-MUTATING_TOOLS = ("gp_act", "gp_snapshot", "gp_restore", "gp_attach", "gp_export_evidence")
+-
+-EngineCall = tuple[str, dict[str, Any]]
+-
+-
+-@dataclass(frozen=True)
+-class RelayedAnswer:
+-    """One engine answer, as the engine said it."""
+-
+-    tool: str
+-    arguments: Mapping[str, Any]
+-    state: str  # answered | refused | unparseable
+-    operation_id: str | None = None
+-    outcome: str | None = None  # the transcription's verdict, the engine's own words
+-    summary: str | None = None
+-    code: str | None = None
+-    message: str | None = None
+-    remedy: str | None = None
+-
+-
+-@dataclass(frozen=True)
+-class DeferredTarget:
+-    """A target this module will not act on, and the reason it says so."""
+-
+-    kind: str
+-    detail: str
+-    reason: str
+-
+-
+-@dataclass(frozen=True)
+-class ReverificationRun:
+-    """The whole sending: what was asked, what came back, what was left undone."""
+-
+-    request_digest: str
+-    attempted: bool
+-    answers: tuple[RelayedAnswer, ...] = ()
+-    deferred: tuple[DeferredTarget, ...] = ()
+-    not_attempted_reason: str | None = None
+-
+-    @property
+-    def any_verified(self) -> bool:
+-        return any(answer.state == "answered" for answer in self.answers)
+-
+-    @property
+-    def all_clean(self) -> bool:
+-        """True when every answer the engine gave says the claim holds.
+-
+-        `answered` here means the *evidence* was returned; whether the evidence supports
+-        the claim is the transcription's outcome, which is the engine's verdict relayed —
+-        this module adds no judgement of its own to it.
+-        """
+-        return self.attempted and bool(self.answers) and all(
+-            answer.state == "answered" and answer.outcome in ("pass", "verified") for answer in self.answers
+-        )
+-
+-    def to_model_lines(self) -> list[str]:
+-        """The text handed to the model, built only from what the engine said."""
+-        if not self.attempted:
+-            return [f"re-verification NOT attempted — {self.not_attempted_reason or 'no GlassPane channel'}"]
+-        lines = [f"re-verification of {self.request_digest}:"]
+-        for answer in self.answers:
+-            arguments = ", ".join(f"{key}={value}" for key, value in sorted(answer.arguments.items())) or "-"
+-            if answer.state == "answered":
+-                lines.append(
+-                    f"  {answer.tool}({arguments}): engine outcome={answer.outcome} "
+-                    f"operationId={answer.operation_id or 'none'} — {answer.summary or ''}".rstrip()
+-                )
+-            elif answer.state == "refused":
+-                lines.append(f"  {answer.tool}({arguments}): {answer.code}: {answer.message} remedy: {answer.remedy}")
+-            else:
+-                lines.append(f"  {answer.tool}({arguments}): answer was not the engine's documented shape; not interpreted")
+-        for target in self.deferred:
+-            lines.append(f"  deferred {target.kind} ({target.detail}): {target.reason}")
+-        if not self.answers:
+-            lines.append("  no read-only call was possible for these targets; nothing was verified")
+-        return lines
+-
+-
+-def plan_calls(request: Mapping[str, Any]) -> tuple[list[EngineCall], list[DeferredTarget]]:
+-    """Translate the kernel's targets into read-only calls plus what must be deferred.
+-
+-    Only `operationIds` can be re-verified by reading: the engine already holds the pack
+-    for that operation, and `gp_last_evidence` returns it unchanged. A recipe step or a
+-    dimension says *what to do again*, which is a mutation plan — never executed here.
+-    """
+-    targets = request.get("targets")
+-    if not isinstance(targets, Mapping):
+-        return [], [DeferredTarget("targets", "the request carries no targets object", "a re-verification with nothing to ask is not a re-verification")]
+-
+-    calls: list[EngineCall] = []
+-    deferred: list[DeferredTarget] = []
+-
+-    operation_ids = targets.get("operationIds")
+-    if isinstance(operation_ids, Sequence) and not isinstance(operation_ids, (str, bytes)):
+-        for operation_id in operation_ids:
+-            calls.append(("gp_last_evidence", {"operationId": str(operation_id)}))
+-            calls.append(("gp_diagnose", {"operationId": str(operation_id)}))
+-
+-    steps = targets.get("recipeSteps")
+-    if isinstance(steps, Sequence) and not isinstance(steps, (str, bytes)):
+-        for step in steps:
+-            detail = json.dumps(step, ensure_ascii=False, sort_keys=True)[:160] if isinstance(step, Mapping) else str(step)[:160]
+-            deferred.append(
+-                DeferredTarget(
+-                    "recipeStep",
+-                    detail,
+-                    "re-running a recipe step acts on the real app; that belongs behind the host's permission prompt, not inside an error path",
+-                )
+-            )
+-
+-    dimensions = targets.get("dimensions")
+-    if isinstance(dimensions, Sequence) and not isinstance(dimensions, (str, bytes)):
+-        for dimension in dimensions:
+-            deferred.append(
+-                DeferredTarget(
+-                    "dimension",
+-                    str(dimension),
+-                    "a dimension is re-covered by the review round that owns it; the engine has no read-only call that answers 'is this dimension verified'",
+-                )
+-            )
+-
+-    if not calls and not deferred:
+-        deferred.append(DeferredTarget("targets", "none of the three target kinds were recognised", "nothing was asked of the engine, so nothing may be reported about it"))
+-    return calls, deferred
+-
+-
+-def relay_answer(tool: str, arguments: Mapping[str, Any], raw: object) -> RelayedAnswer:
+-    """Turn one engine reply into a relayed answer, without interpreting anything.
+-
+-    The three shapes are the engine's own: an evidence pack, a coded refusal, or
+-    something this harness cannot classify. The last one is reported as such — a
+-    best-effort guess would be this module inventing a verdict.
+-    """
+-    payload: object = raw
+-    if isinstance(payload, str):
+-        structured = _refusal_from_text(payload)
+-        if structured is not None:
+-            return RelayedAnswer(tool=tool, arguments=dict(arguments), state="refused", **structured)
+-        try:
+-            payload = json.loads(payload)
+-        except (ValueError, TypeError):
+-            return RelayedAnswer(tool=tool, arguments=dict(arguments), state="unparseable")
+-    if not isinstance(payload, Mapping):
+-        return RelayedAnswer(tool=tool, arguments=dict(arguments), state="unparseable")
+-
+-    pack = payload.get("evidencePack")
+-    if isinstance(pack, Mapping):
+-        return _relay_pack(tool, arguments, pack)
+-    if "code" in payload:
+-        return RelayedAnswer(
+-            tool=tool,
+-            arguments=dict(arguments),
+-            state="refused",
+-            code=str(payload.get("code")),
+-            message=str(payload.get("message", "")),
+-            remedy=str(payload.get("remedy", "")),
+-        )
+-    diagnosis = payload.get("diagnosis")
+-    if isinstance(diagnosis, Mapping):
+-        # gp_diagnose answers with a class and a four-part report. Both are the engine's
+-        # words; they are relayed, not scored.
+-        return RelayedAnswer(
+-            tool=tool,
+-            arguments=dict(arguments),
+-            state="answered",
+-            operation_id=str(payload["operationId"]) if payload.get("operationId") else None,
+-            outcome=str(diagnosis.get("class", "")),
+-            summary=str(diagnosis.get("report", ""))[:400],
+-        )
+-    return RelayedAnswer(tool=tool, arguments=dict(arguments), state="unparseable")
+-
+-
+-def _refusal_from_text(text: str) -> dict[str, str] | None:
+-    """Parse the shell's own refusal line: ``CODE: message | remedy: R``.
+-
+-    Measured 2026-10-12 against the shipped `glasspane-mcp`: `gp_diagnose` on a daemon
+-    with nothing attached answers with exactly that text (the format lives in
+-    `mcp-shell/src/errors.ts:formatToolError`), so a relay that only understood a JSON
+-    object with a `code` field would file a legitimate engine refusal as noise — the one
+-    answer type that has to reach the model with its remedy attached.
+-    """
+-    head, separator, tail = text.partition(" | remedy: ")
+-    if not separator or ":" not in head:
+-        return None
+-    code, _, message = head.partition(": ")
+-    if not code or not code.isupper() or not all(token in "._-" or token.isalnum() for token in code):
+-        return None
+-    return {"code": code.strip(), "message": message.strip(), "remedy": tail.strip()}
+-
+-
+-#: The fields the transcription reads. A pack without them yields `inconclusive` from the
+-#: transcription by design — "no assertion, no diagnosis" is its honest answer about an
+-#: absent measurement — so the relay must not forward that as a verdict on the app.
+-TRANSCRIBABLE_FIELDS = ("schemaVersion", "operationId", "attribution", "circuitBreaker", "signals")
+-
+-
+-def _relay_pack(tool: str, arguments: Mapping[str, Any], pack: Mapping[str, Any]) -> RelayedAnswer:
+-    from .evidence_transcription import decision_outcome_from_evidence, decision_summary_from_evidence
+-
+-    absent = [field for field in TRANSCRIBABLE_FIELDS if field not in pack]
+-    if absent:
+-        return RelayedAnswer(
+-            tool=tool,
+-            arguments=dict(arguments),
+-            state="unparseable",
+-            code="GP_E_PACK_INCOMPLETE",
+-            message=f"the pack carries none of {', '.join(absent)}",
+-            remedy="re-verification needs a pack the engine actually recorded; the transcription answers 'inconclusive' for absent fields, and that is not a verdict on the app",
+-        )
+-    try:
+-        outcome = decision_outcome_from_evidence(pack)
+-        summary = decision_summary_from_evidence(pack)
+-    except Exception as error:  # noqa: BLE001 — a pack we cannot transcribe is not a verdict
+-        return RelayedAnswer(
+-            tool=tool,
+-            arguments=dict(arguments),
+-            state="unparseable",
+-            message=f"the transcription refused this pack: {type(error).__name__}",
+-        )
+-    return RelayedAnswer(
+-        tool=tool,
+-        arguments=dict(arguments),
+-        state="answered",
+-        operation_id=str(pack["operationId"]) if pack.get("operationId") else None,
+-        outcome=str(outcome),
+-        summary=str(summary),
+-    )
+-
+-
+-def run_reverification(
+-    request: Mapping[str, Any],
+-    call_tool: Callable[[str, dict[str, Any]], object] | None,
+-    *,
+-    not_attempted_reason: str | None = None,
+-) -> ReverificationRun:
+-    """Send the request over a **synchronous** tool call and relay the answers.
+-
+-    ``call_tool`` is (tool, arguments) -> the engine's reply text. A host whose MCP client
+-    is async (which is what ``McpClientManager`` is) must use
+-    :func:`run_reverification_async`; calling this one with an async callable hands back
+-    coroutine objects that are not answers, and those land as ``unparseable`` — measured,
+-    not hypothetical. It is refused loudly here rather than awaited by surprise.
+-    """
+-    digest = str((request.get("trigger") or {}).get("reportDigest", "")) or "unreported-digest"
+-    calls, deferred = plan_calls(request)
+-    if call_tool is None:
+-        return ReverificationRun(
+-            request_digest=digest,
+-            attempted=False,
+-            deferred=tuple(deferred),
+-            not_attempted_reason=not_attempted_reason or "no GlassPane MCP channel is configured",
+-        )
+-
+-    answers: list[RelayedAnswer] = []
+-    for tool, arguments in calls:
+-        if tool in MUTATING_TOOLS:  # unreachable by construction; guards the plan function
+-            deferred.append(DeferredTarget("call", tool, "this module does not perform mutating calls"))
+-            continue
+-        try:
+-            raw = call_tool(tool, arguments)
+-            if inspect.isawaitable(raw):
+-                # The bug this guard catches: an async host wired to the sync runner. The
+-                # coroutine is not an answer, and reporting it as one would be reporting a
+-                # verdict nobody received.
+-                answers.append(
+-                    RelayedAnswer(
+-                        tool=tool,
+-                        arguments=arguments,
+-                        state="unparseable",
+-                        code="GP_E_ASYNC_HOST",
+-                        message="the host's tool call returned an awaitable; the sync runner cannot relay it",
+-                        remedy="call run_reverification_async from the event loop that owns the MCP client",
+-                    )
+-                )
+-                close = getattr(raw, "close", None)
+-                if callable(close):
+-                    close()  # a coroutine left unawaited is a warning that hides the misuse
+-                continue
+-        except Exception as error:  # noqa: BLE001 — an unreachable engine is a stated state
+-            answers.append(
+-                RelayedAnswer(
+-                    tool=tool,
+-                    arguments=arguments,
+-                    state="refused",
+-                    code="GP_E_CHANNEL",
+-                    message=f"the call did not complete: {type(error).__name__}: {error}",
+-                    remedy="check that glasspane-mcp is running and that the harness's mcp config points at it",
+-                )
+-            )
+-            continue
+-        answers.append(relay_answer(tool, arguments, raw))
+-
+-    return ReverificationRun(request_digest=digest, attempted=True, answers=tuple(answers), deferred=tuple(deferred))
+-
+-
+-async def run_reverification_async(
+-    request: Mapping[str, Any],
+-    acall_tool: Callable[[str, dict[str, Any]], Any] | None,
+-    *,
+-    not_attempted_reason: str | None = None,
+-) -> ReverificationRun:
+-    """The async host's version: await each read-only call, relay whatever the engine said."""
+-    digest = str((request.get("trigger") or {}).get("reportDigest", "")) or "unreported-digest"
+-    calls, deferred = plan_calls(request)
+-    if acall_tool is None:
+-        return ReverificationRun(
+-            request_digest=digest,
+-            attempted=False,
+-            deferred=tuple(deferred),
+-            not_attempted_reason=not_attempted_reason or "no GlassPane MCP channel is configured",
+-        )
+-    answers: list[RelayedAnswer] = []
+-    for tool, arguments in calls:
+-        if tool in MUTATING_TOOLS:
+-            deferred.append(DeferredTarget("call", tool, "this module does not perform mutating calls"))
+-            continue
+-        try:
+-            raw = await acall_tool(tool, arguments)
+-        except Exception as error:  # noqa: BLE001 — an unreachable engine is a stated state
+-            answers.append(
+-                RelayedAnswer(
+-                    tool=tool,
+-                    arguments=arguments,
+-                    state="refused",
+-                    code="GP_E_CHANNEL",
+-                    message=f"the call did not complete: {type(error).__name__}: {error}",
+-                    remedy="check that glasspane-mcp is running and that the harness's mcp config points at it",
+-                )
+-            )
+-            continue
+-        answers.append(relay_answer(tool, arguments, raw))
+-    return ReverificationRun(request_digest=digest, attempted=True, answers=tuple(answers), deferred=tuple(deferred))
+-
+-
+-__all__ = [
+-    "MUTATING_TOOLS",
+-    "READ_ONLY_TOOLS",
+-    "DeferredTarget",
+-    "RelayedAnswer",
+-    "ReverificationRun",
+-    "plan_calls",
+-    "run_reverification_async",
+-    "relay_answer",
+-    "run_reverification",
+-]
+diff --git a/harness/iterate-harness/src/iterate_harness/iterate/kernel_decision_log.py b/harness/iterate-harness/src/iterate_harness/iterate/kernel_decision_log.py
+deleted file mode 100644
+index 12bc5662..00000000
+--- a/harness/iterate-harness/src/iterate_harness/iterate/kernel_decision_log.py
++++ /dev/null
+@@ -1,368 +0,0 @@
+-"""Python half of ``kernel/src/decision-log.ts`` — the append-only hash-chain ledger.
+-
+-Cross-implementation anchor: ``tests/kernel_fixtures/decision-log-chain.ok-01.json``. Its
+-``comment`` states the chain rule in prose so a second language reproduces it without reading
+-the TypeScript; ``test_kernel_decision_log.py`` recomputes those pinned hashes with ``hashlib``
+-and compares the stored bytes with ``canonical_json``, exactly as the kernel test recomputes
+-with ``openssl``/``shasum``. A chain only one language can recompute is a claim, not evidence —
+-which is the entire reason this port exists next to the TypeScript one rather than replacing it.
+-
+-This is the *capability* the iterate write side needs to emit canonical entries; it deliberately
+-does not yet replace ``decision_log.py`` (the legacy ``{timestamp, round, type, data}`` JSONL).
+-That flip is a separate, coordinated change: the legacy reader is consumed by ``last_state``,
+-``ci_report``, ``html_report``, ``replay`` and four web routes, and it must keep reading
+-historical lines (see ``kernel_decision_record.is_legacy_decision_record``). Landing the chain
+-first means the flip changes only what a producer writes, not whether the ledger is verifiable.
+-"""
+-
+-from __future__ import annotations
+-
+-import hashlib
+-import os
+-import re
+-import secrets
+-from collections.abc import Mapping
+-from dataclasses import dataclass, field
+-from pathlib import Path
+-from typing import Final
+-
+-from .canonical_json import canonical_json
+-from .kernel_decision_record import (
+-    DECISION_KIND_PATTERN,
+-    DIMENSION_ID_MAX_LENGTH,
+-    DIMENSION_ID_PATTERN,
+-    OPERATION_ID_PATTERN,
+-    PAYLOAD_MAX_CANONICAL_LENGTH,
+-    SUMMARY_MAX_LENGTH,
+-)
+-
+-DECISION_ENTRY_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^dl_[0-9A-HJKMNP-TV-Z]{26}$")
+-PREV_ENTRY_HASH_PATTERN: Final[re.Pattern[str]] = re.compile(r"^([0-9a-f]{64})?$")
+-ISO_MILLIS_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+-
+-#: The refusal codes the TypeScript side emits, verbatim.
+-DECISION_LOG_CODES: Final[dict[str, str]] = {
+-    "path": "KERNEL_E_DECISION_LOG_PATH",
+-    "corrupt": "KERNEL_E_DECISION_LOG_CORRUPT",
+-    "chain": "KERNEL_E_DECISION_LOG_CHAIN",
+-    "location": "KERNEL_E_DECISION_LOG_LOCATION",
+-    "write": "KERNEL_E_DECISION_LOG_WRITE",
+-    "draft": "KERNEL_E_DECISION_LOG_DRAFT",
+-}
+-
+-OUTCOMES: Final[frozenset[str]] = frozenset({"pass", "fail", "blocked", "inconclusive"})
+-
+-#: Draft keys the ledger will accept. ``sequence``/``prevEntryHash`` are absent on purpose: the
+-#: ledger owns them, and accepting them here is how a caller forges continuity.
+-_DRAFT_KEYS: Final[frozenset[str]] = frozenset(
+-    {"entryId", "summary", "outcome", "createdAt", "operationId", "kind", "round", "dimension", "payload"}
+-)
+-_ENTRY_KEYS: Final[frozenset[str]] = _DRAFT_KEYS | {"sequence", "prevEntryHash"}
+-
+-_CROCKFORD: Final = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+-
+-
+-class KernelDecisionLogError(ValueError):
+-    """A ledger operation that must not proceed, carrying code + message + remedy."""
+-
+-    def __init__(self, code: str, path: str, message: str, remedy: str, line: int | None = None) -> None:
+-        super().__init__(f"{code}: {message}")
+-        self.code = code
+-        self.path = path
+-        self.remedy = remedy
+-        self.line = line
+-
+-
+-@dataclass(frozen=True)
+-class DecisionLogEntry:
+-    """One verified line of the ledger (the canonical shape, 0.1.6)."""
+-
+-    entry_id: str
+-    sequence: int
+-    prev_entry_hash: str
+-    summary: str
+-    outcome: str
+-    created_at: str
+-    operation_id: str | None = None
+-    kind: str | None = None
+-    round_number: int | None = None
+-    dimension: str | None = None
+-    payload: Mapping[str, object] | None = None
+-
+-    def to_json_obj(self) -> dict[str, object]:
+-        """The canonical entry object. Optional fields are ABSENT, never null — the stored bytes
+-        are what gets hashed, so writing null would change the digest of every line."""
+-        out: dict[str, object] = {
+-            "entryId": self.entry_id,
+-            "sequence": self.sequence,
+-            "prevEntryHash": self.prev_entry_hash,
+-            "summary": self.summary,
+-            "outcome": self.outcome,
+-            "createdAt": self.created_at,
+-        }
+-        if self.operation_id is not None:
+-            out["operationId"] = self.operation_id
+-        if self.kind is not None:
+-            out["kind"] = self.kind
+-        if self.round_number is not None:
+-            out["round"] = self.round_number
+-        if self.dimension is not None:
+-            out["dimension"] = self.dimension
+-        if self.payload is not None:
+-            out["payload"] = dict(self.payload)
+-        return out
+-
+-
+-@dataclass
+-class DecisionLogVerification:
+-    ok: bool
+-    entries: list[DecisionLogEntry] = field(default_factory=list)
+-    first_broken_line: int | None = None
+-    broken_kind: str | None = None  # "corrupt" | "chain"
+-    reason: str | None = None
+-
+-
+-def serialize_decision_log_entry(entry: DecisionLogEntry | Mapping[str, object]) -> str:
+-    obj = entry.to_json_obj() if isinstance(entry, DecisionLogEntry) else dict(entry)
+-    return canonical_json(obj)
+-
+-
+-def decision_log_entry_hash(entry: DecisionLogEntry | Mapping[str, object]) -> str:
+-    return hashlib.sha256(serialize_decision_log_entry(entry).encode("utf-8")).hexdigest()
+-
+-
+-def new_decision_entry_id(timestamp_ms: int | None = None) -> str:
+-    """Crockford base32 ULID (48-bit ms time + 80-bit random) with the ``dl_`` prefix."""
+-    if timestamp_ms is None:
+-        timestamp_ms = int(__import__("time").time() * 1000)
+-    if not isinstance(timestamp_ms, int) or timestamp_ms < 0 or timestamp_ms > 0xFFFFFFFFFFFF:
+-        raise ValueError(f"entryId timestamp must be an integer in [0, 2^48): got {timestamp_ms}")
+-    out = ""
+-    value = timestamp_ms
+-    for _ in range(10):
+-        out = _CROCKFORD[value & 0x1F] + out
+-        value //= 32
+-    for _ in range(10):
+-        byte = secrets.randbelow(256)
+-        out += _CROCKFORD[(byte & 0xE0) >> 5] + _CROCKFORD[byte & 0x1F]
+-    return f"dl_{out[:26]}"
+-
+-
+-def _require_absolute_path(log_path: str) -> None:
+-    if not isinstance(log_path, str) or not log_path:
+-        _fail(DECISION_LOG_CODES["path"], str(log_path), "the ledger path must be an explicit non-empty string",
+-              "pass the resolved absolute path the caller was configured with; this API deliberately has no default location")
+-    if not log_path.startswith("/"):
+-        _fail(DECISION_LOG_CODES["path"], log_path, "the ledger path must be absolute",
+-              f"resolve '{log_path}' against a configured data directory first — a CWD-relative ledger silently lands inside "
+-              "whatever repository the agent happened to run from")
+-
+-
+-def _fail(code: str, path: str, message: str, remedy: str, line: int | None = None) -> None:
+-    raise KernelDecisionLogError(code, path, message, remedy, line)
+-
+-
+-def _validate_entry_fields(obj: Mapping[str, object]) -> DecisionLogEntry:
+-    """Strict: every key must be known, every field must hold, patterns must match.
+-
+-    Mirrors the TypeScript ``strictObject`` + regex guards. A half-valid entry raises with the
+-    offending field named — so a producer that misspelled a key learns about it here rather than
+-    losing that information into a ledger whose purpose is to record what was decided.
+-    """
+-    for key in obj:
+-        if key not in _ENTRY_KEYS:
+-            raise ValueError(f"unrecognised entry key `{key}`")
+-    missing = _ENTRY_KEYS - {"operationId", "kind", "round", "dimension", "payload"} - set(obj.keys())
+-    if missing:
+-        raise ValueError(f"missing required entry field(s): {sorted(missing)}")
+-
+-    entry_id = obj["entryId"]
+-    if not isinstance(entry_id, str) or not DECISION_ENTRY_ID_PATTERN.match(entry_id):
+-        raise ValueError("entryId must match ^dl_[0-9A-HJKMNP-TV-Z]{26}$")
+-    sequence = obj["sequence"]
+-    if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 0:
+-        raise ValueError("sequence must be an integer >= 0")
+-    prev = obj["prevEntryHash"]
+-    if not isinstance(prev, str) or not PREV_ENTRY_HASH_PATTERN.match(prev):
+-        raise ValueError("prevEntryHash must be empty or 64 lowercase hex")
+-    summary = obj["summary"]
+-    if not isinstance(summary, str) or len(summary) > SUMMARY_MAX_LENGTH:
+-        raise ValueError(f"summary must be a string of at most {SUMMARY_MAX_LENGTH} chars")
+-    outcome = obj["outcome"]
+-    if outcome not in OUTCOMES:
+-        raise ValueError("outcome must be one of pass|fail|blocked|inconclusive")
+-    created = obj["createdAt"]
+-    if not isinstance(created, str) or not ISO_MILLIS_PATTERN.match(created):
+-        raise ValueError("createdAt must be ISO-8601 millisecond UTC")
+-
+-    operation_id = obj.get("operationId")
+-    if operation_id is not None and (not isinstance(operation_id, str) or not OPERATION_ID_PATTERN.match(operation_id)):
+-        raise ValueError("operationId must match ^op_[0-9A-HJKMNP-TV-Z]{26}$")
+-    kind = obj.get("kind")
+-    if kind is not None and (not isinstance(kind, str) or not DECISION_KIND_PATTERN.match(kind)):
+-        raise ValueError("kind must match the snake_case pattern")
+-    round_number = obj.get("round")
+-    if round_number is not None and (not isinstance(round_number, int) or isinstance(round_number, bool) or round_number < 0):
+-        raise ValueError("round must be an integer >= 0")
+-    dimension = obj.get("dimension")
+-    if dimension is not None and (
+-        not isinstance(dimension, str) or not DIMENSION_ID_PATTERN.match(dimension) or len(dimension) > DIMENSION_ID_MAX_LENGTH
+-    ):
+-        raise ValueError("dimension must be a kernel dimension id")
+-    payload = obj.get("payload")
+-    if payload is not None:
+-        if not isinstance(payload, Mapping):
+-            raise ValueError("payload must be an object when present")
+-        if len(canonical_json(dict(payload))) > PAYLOAD_MAX_CANONICAL_LENGTH:
+-            raise ValueError(f"payload exceeds {PAYLOAD_MAX_CANONICAL_LENGTH} chars of canonical JSON")
+-
+-    return DecisionLogEntry(
+-        entry_id=entry_id,
+-        sequence=sequence,
+-        prev_entry_hash=prev,
+-        summary=summary,
+-        outcome=str(outcome),
+-        created_at=created,
+-        operation_id=operation_id,
+-        kind=kind,
+-        round_number=round_number,
+-        dimension=dimension,
+-        payload=dict(payload) if payload is not None else None,
+-    )
+-
+-
+-def _parse_line(raw: str) -> DecisionLogEntry:
+-    import json
+-
+-    obj = json.loads(raw)
+-    if not isinstance(obj, dict):
+-        raise ValueError("line is not a JSON object")
+-    return _validate_entry_fields(obj)
+-
+-
+-def verify_decision_log_text(text: str) -> DecisionLogVerification:
+-    """Parse + verify ledger text. Never raises: a broken chain is a *result*."""
+-    body = text[:-1] if text.endswith("\n") else text
+-    if body == "":
+-        return DecisionLogVerification(ok=True, entries=[])
+-    entries: list[DecisionLogEntry] = []
+-    lines = body.split("\n")
+-    for i, raw in enumerate(lines):
+-        line_number = i + 1
+-        try:
+-            entry = _parse_line(raw)
+-        except (ValueError, __import__("json").JSONDecodeError) as error:
+-            return DecisionLogVerification(ok=False, entries=entries, first_broken_line=line_number,
+-                                            broken_kind="corrupt", reason=f"line {line_number} is not a valid entry: {error}")
+-        if entry.sequence != i:
+-            return DecisionLogVerification(ok=False, entries=entries, first_broken_line=line_number, broken_kind="chain",
+-                                           reason=f"line {line_number} declares sequence {entry.sequence}, expected {i}")
+-        if canonical_json(entry.to_json_obj()) != raw:
+-            return DecisionLogVerification(ok=False, entries=entries, first_broken_line=line_number, broken_kind="corrupt",
+-                                           reason=f"line {line_number} is not stored in canonical JSON form, so its hash "
+-                                                  "cannot be recomputed from the bytes on disk")
+-        expected_prev = "" if i == 0 else decision_log_entry_hash(entries[i - 1])
+-        if entry.prev_entry_hash != expected_prev:
+-            return DecisionLogVerification(ok=False, entries=entries, first_broken_line=line_number, broken_kind="chain",
+-                                           reason=f"line {line_number} links to {entry.prev_entry_hash}, but the previous "
+-                                                  f"entry hashes to {expected_prev}")
+-        entries.append(entry)
+-    return DecisionLogVerification(ok=True, entries=entries)
+-
+-
+-def read_decision_log(log_path: str) -> DecisionLogVerification:
+-    _require_absolute_path(log_path)
+-    try:
+-        text = Path(log_path).read_text(encoding="utf-8")
+-    except FileNotFoundError:
+-        return DecisionLogVerification(ok=True, entries=[])
+-    except (OSError, UnicodeDecodeError) as error:
+-        _fail(DECISION_LOG_CODES["location"], log_path, f"cannot read the ledger ({error})",
+-              f"fix the permissions or ownership on {log_path} — this is evidence, so repair access rather than deleting the file")
+-        raise AssertionError  # unreachable
+-    return verify_decision_log_text(text)
+-
+-
+-def decision_log_head(log_path: str) -> tuple[int, str]:
+-    """``(sequence, prevEntryHash)`` the next append must carry, taken from the ledger."""
+-    verified = read_decision_log(log_path)
+-    if not verified.ok:
+-        _fail(
+-            DECISION_LOG_CODES["chain"] if verified.broken_kind == "chain" else DECISION_LOG_CODES["corrupt"],
+-            log_path,
+-            verified.reason or "the ledger is not verifiable",
+-            f"the ledger stops being trustworthy at line {verified.first_broken_line}; preserve the file and investigate "
+-            "— appending on top of a broken link would forge its continuity",
+-            verified.first_broken_line,
+-        )
+-        raise AssertionError  # unreachable
+-    tail = verified.entries[-1] if verified.entries else None
+-    return len(verified.entries), "" if tail is None else decision_log_entry_hash(tail)
+-
+-
+-def build_decision_log_entry(draft: Mapping[str, object], sequence: int, prev_entry_hash: str) -> DecisionLogEntry:
+-    """Validate a draft + chain fields into an entry, before any disk access."""
+-    for key in draft:
+-        if key not in _DRAFT_KEYS:
+-            _fail(DECISION_LOG_CODES["draft"], "", f"unrecognised draft key `{key}`",
+-                  "fix the producer — `sequence` and `prevEntryHash` are derived from the ledger and must not be sent, "
+-                  "and an unrecognised key means the field name is wrong, not that it is optional")
+-    obj = dict(draft)
+-    obj["sequence"] = sequence
+-    obj["prevEntryHash"] = prev_entry_hash
+-    try:
+-        return _validate_entry_fields(obj)
+-    except ValueError as error:
+-        _fail(DECISION_LOG_CODES["draft"], "", f"refusing to log a decision that is not schema-valid: {error}",
+-              "fix the entry at the producer — a ledger line that fails the schema can never be verified again")
+-        raise AssertionError  # unreachable
+-
+-
+-def append_decision_log_entry(log_path: str, draft: Mapping[str, object]) -> DecisionLogEntry:
+-    """Append one entry; chain fields come from the ledger so the caller cannot choose them.
+-
+-    Single-writer assumption, stated plainly: concurrent appends can interleave. This detects it
+-    (read-back + verify) and reports it; it does not pretend to lock.
+-    """
+-    _require_absolute_path(log_path)
+-    sequence, prev = decision_log_head(log_path)
+-    entry = build_decision_log_entry(draft, sequence, prev)
+-
+-    parent = os.path.dirname(log_path)
+-    try:
+-        dir_mode = os.stat(parent).st_mode
+-    except OSError:
+-        _fail(DECISION_LOG_CODES["location"], log_path, f"the ledger's directory {parent} does not exist",
+-              "create it (0700) or point the ledger at a directory you control; this API will not create state "
+-              "directories behind the caller's back")
+-        raise AssertionError  # unreachable
+-    if dir_mode & 0o022:
+-        _fail(DECISION_LOG_CODES["location"], log_path,
+-              f"{parent} is writable by group or other (mode {oct(dir_mode & 0o777)})",
+-              "an audit ledger in a group/other-writable directory can be replaced wholesale; move it, or chmod 0700 the directory")
+-
+-    line = serialize_decision_log_entry(entry)
+-    payload = (line + "\n").encode("utf-8")
+-    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+-    try:
+-        os.fchmod(fd, 0o600)
+-        written = os.write(fd, payload)
+-        os.fsync(fd)
+-    finally:
+-        os.close(fd)
+-    if written != len(payload):
+-        _fail(DECISION_LOG_CODES["write"], log_path, f"short write: {written} of {len(payload)} bytes reached the fd",
+-              f"the tail may be torn — do not delete {log_path}; call read_decision_log() to see where verification stops")
+-
+-    stored = Path(log_path).read_text(encoding="utf-8").splitlines()
+-    if not stored or stored[-1] != line:
+-        _fail(DECISION_LOG_CODES["write"], log_path,
+-              f"read-back mismatch at line {len(stored)}: the bytes on disk are not what this call wrote",
+-              f"another writer may have interleaved — preserve {log_path} and re-verify the chain from line {len(stored)}",
+-              len(stored))
+-    verified = verify_decision_log_text("\n".join(stored) + "\n")
+-    if not verified.ok:
+-        _fail(DECISION_LOG_CODES["write"], log_path,
+-              f"the ledger fails its own verification immediately after a successful append (line {verified.first_broken_line}): {verified.reason}",
+-              "preserve the file; check the file mode and the raw tail before anything else", verified.first_broken_line)
+-    return entry
+diff --git a/harness/iterate-harness/src/iterate_harness/iterate/kernel_decision_record.py b/harness/iterate-harness/src/iterate_harness/iterate/kernel_decision_record.py
+deleted file mode 100644
+index cf52f648..00000000
+--- a/harness/iterate-harness/src/iterate_harness/iterate/kernel_decision_record.py
++++ /dev/null
+@@ -1,273 +0,0 @@
+-"""Python half of ``kernel/src/decision-log-transcribe.ts`` (iterate-kernel 0.1.6).
+-
+-Cross-implementation anchor: ``tests/kernel_fixtures/decision-record-transcription.ok-01.json``.
+-The rules are read from that file's ``comment``, not from the TypeScript — which is the whole
+-point of the fixture: two independent implementations that agree on the mapping are evidence
+-the mapping is the contract, while a second file copied from the first is only a mirror.
+-
+-WHY THIS EXISTS AT ALL (scenario 3, §8.5 / R40). Both ecosystems already keep decision logs,
+-and they are not the same shape. The iterate loop appends ``{timestamp, round, type, data}``
+-JSONL from two places (this harness and the plugin's TypeScript), and the plugin's history
+-carries kinds the Python validator refuses. Mapping rules therefore need exactly one owner,
+-and it has to be the layer both shells already depend on. Direction stays shell → kernel:
+-nothing here imports an iterate module's vocabulary; ``kind`` arrives as data.
+-"""
+-
+-from __future__ import annotations
+-
+-import re
+-from collections.abc import Mapping
+-from typing import Final
+-
+-#: The refusal codes the TypeScript side emits, verbatim. A refusal whose code differs per
+-#: language cannot be reported by a shell that serves both ecosystems.
+-DECISION_TRANSCRIBE_CODES: Final[dict[str, str]] = {
+-    "record": "KERNEL_E_DECISION_RECORD",
+-    "kind": "KERNEL_E_DECISION_KIND",
+-    "round": "KERNEL_E_DECISION_ROUND",
+-    "timestamp": "KERNEL_E_DECISION_TIMESTAMP",
+-    "summary": "KERNEL_E_DECISION_SUMMARY",
+-    "payload": "KERNEL_E_DECISION_PAYLOAD",
+-}
+-
+-#: Same pattern as ``DECISION_KIND_PATTERN`` in the kernel. Deliberately not an enum: each
+-#: ecosystem owns its own vocabulary of decision kinds (see the kernel module's docstring).
+-DECISION_KIND_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+-
+-#: Same id rule as ``DIMENSION_ID_PATTERN`` / ``DIMENSION_ID_MAX_LENGTH`` in dimension-context.
+-DIMENSION_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+-DIMENSION_ID_MAX_LENGTH: Final[int] = 64
+-
+-OPERATION_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^op_[0-9A-HJKMNP-TV-Z]{26}$")
+-
+-#: Rule 4: ISO-8601 date-time with an EXPLICIT zone, 1-9 fractional digits.
+-#:
+-#: WHY A PATTERN AND NOT ``datetime.fromisoformat``. The host parser is not a single rule:
+-#: 3.10 accepts only 3 or 6 fractional digits where 3.11+ accepts any number, and TypeScript's
+-#: ``Date.parse`` happily guesses US month/day order for a spelling like ``11/10/2026 02:28``
+-#: that Python refuses outright. A ledger whose dates depend on which runtime converted it is
+-#: not evidence, so both implementations match this pattern first and reject anything else.
+-ISO_8601_WITH_ZONE: Final[re.Pattern[str]] = re.compile(
+-    r"^(?P<date>\d{4}-\d{2}-\d{2})T(?P<hms>\d{2}:\d{2}:\d{2})"
+-    r"(?:\.(?P<frac>\d{1,9}))?(?P<zone>Z|[+-]\d{2}:\d{2})$"
+-)
+-
+-#: Boundaries mirrored from the kernel entry contract.
+-PAYLOAD_MAX_CANONICAL_LENGTH: Final[int] = 8192
+-SUMMARY_MAX_LENGTH: Final[int] = 2048
+-
+-_RECORD_KEYS: Final[tuple[str, ...]] = ("timestamp", "round", "type", "data")
+-_OUTCOMES: Final[frozenset[str]] = frozenset({"pass", "fail", "blocked", "inconclusive"})
+-_SUMMARY_FIELDS: Final[tuple[str, ...]] = ("summary", "message", "reason")
+-
+-
+-class KernelDecisionTranscribeError(ValueError):
+-    """A record this module cannot transcribe, with a remedy the caller can act on."""
+-
+-    def __init__(self, code: str, message: str, remedy: str) -> None:
+-        super().__init__(f"{code}: {message}")
+-        self.code = code
+-        self.remedy = remedy
+-
+-
+-def _refuse(code: str, message: str, remedy: str) -> None:
+-    raise KernelDecisionTranscribeError(code, message, remedy)
+-
+-
+-def _normalize_to_utc_millis(raw: str) -> str:
+-    """Rule 4, implemented without a calendar library so both runtimes round the same way.
+-
+-    Fractional seconds TRUNCATE toward zero (the tail is dropped, never rounded up), and every
+-    offset converts to UTC. Result is always ``YYYY-MM-DDTHH:MM:SS.mmmZ``.
+-    """
+-    match = ISO_8601_WITH_ZONE.match(raw)
+-    if match is None:
+-        _refuse(
+-            DECISION_TRANSCRIBE_CODES["timestamp"],
+-            f"`{raw}` is not ISO-8601 with an explicit zone (Z or ±HH:MM)",
+-            "emit the offset the producer actually has; a spelling the host parser has to guess "
+-            "at (11/10/2026, a bare date, local time without an offset) parses differently in "
+-            "each runtime, and a ledger dated by guesswork cannot be audited",
+-        )
+-        raise AssertionError  # unreachable
+-
+-    date_parts = [int(part) for part in match.group("date").split("-")]
+-    hour, minute, second = (int(part) for part in match.group("hms").split(":"))
+-    millis = (match.group("frac") or "")[:3].ljust(3, "0")
+-
+-    year, month, day = date_parts
+-    zone = match.group("zone")
+-    offset_minutes = 0
+-    if zone != "Z":
+-        sign = 1 if zone[0] == "+" else -1
+-        offset_minutes = sign * (int(zone[1:3]) * 60 + int(zone[4:6]))
+-
+-    # Days-in-month aware normalization, no external calendar dependency.
+-    from datetime import datetime, timedelta, timezone
+-
+-    try:
+-        stamp = datetime(year, month, day, hour, minute, second, int(millis) * 1000, timezone.utc)
+-    except ValueError:
+-        _refuse(
+-            DECISION_TRANSCRIBE_CODES["timestamp"],
+-            f"`{raw}` is not a real instant",
+-            "check the producer's clock formatting: an ISO-shaped string that is not a valid "
+-            "date (month 13, day 32) is a bug worth stopping the migration for",
+-        )
+-        raise AssertionError  # unreachable
+-    return (stamp - timedelta(minutes=offset_minutes)).strftime("%Y-%m-%dT%H:%M:%S.") + millis + "Z"
+-
+-
+-def _read_outcome(data: Mapping[str, object]) -> str:
+-    """Rule 5: the outcome is read, never inferred from tone."""
+-    for field in ("outcome", "status"):
+-        value = data.get(field)
+-        if isinstance(value, str) and value in _OUTCOMES:
+-            return value
+-    if data.get("passed") is True:
+-        return "pass"
+-    if data.get("passed") is False:
+-        return "fail"
+-    return "inconclusive"
+-
+-
+-def _read_summary(data: Mapping[str, object], kind: str, round_number: int | None) -> str:
+-    """Rule 6: the record's own sentence, else a label — and never a truncated sentence."""
+-    for field in _SUMMARY_FIELDS:
+-        value = data.get(field)
+-        if isinstance(value, str) and value.strip():
+-            return value
+-    return kind if round_number is None else f"{kind} (round {round_number})"
+-
+-
+-def decision_log_draft_from_record(record: object, entry_id: str) -> dict[str, object]:
+-    """Transcribe one legacy record into the canonical ledger draft.
+-
+-    ``entry_id`` comes from the caller because it is ledger-owned (a ULID's random tail is not
+-    derivable from the record). A function that minted ids could not be compared across
+-    implementations against the same fixture, which is the only reason the fixture pins one
+-    per case.
+-    """
+-    from .canonical_json import canonical_json
+-
+-    if not isinstance(record, Mapping):
+-        _refuse(
+-            DECISION_TRANSCRIBE_CODES["record"],
+-            "the record is not an object",
+-            "pass the decoded JSONL line as a mapping",
+-        )
+-    for key in record:
+-        if key not in _RECORD_KEYS:
+-            _refuse(
+-                DECISION_TRANSCRIBE_CODES["record"],
+-                f"unrecognised key `{key}` on the record",
+-                "a field this module does not know would be silently dropped, and the point of "
+-                "the ledger is that nothing about a decision is dropped — add it to the "
+-                "record's own payload instead",
+-            )
+-
+-    type_value = record.get("type")
+-    if not isinstance(type_value, str) or not DECISION_KIND_PATTERN.match(type_value):
+-        _refuse(
+-            DECISION_TRANSCRIBE_CODES["kind"],
+-            f"`type` must match the snake_case kind pattern, got `{type_value!r}`",
+-            "the kind is how a reader from the other ecosystem recognizes what happened; a kind "
+-            "that needs rewriting to be comparable is not comparable",
+-        )
+-        raise AssertionError  # unreachable
+-
+-    round_number: int | None
+-    if "round" not in record or record["round"] is None:
+-        round_number = None
+-    else:
+-        raw_round = record["round"]
+-        if not isinstance(raw_round, int) or isinstance(raw_round, bool) or raw_round < 0:
+-            _refuse(
+-                DECISION_TRANSCRIBE_CODES["round"],
+-                f"`round` must be an integer >= 0, got `{raw_round!r}`",
+-                "fix the producer's round counter; transcription will not clamp or renumber, "
+-                "because the round is how a reader locates the decision in the run",
+-            )
+-            raise AssertionError  # unreachable
+-        round_number = raw_round
+-
+-    data: Mapping[str, object]
+-    if "data" not in record or record["data"] is None:
+-        data = {}
+-    elif isinstance(record["data"], Mapping):
+-        data = record["data"]
+-    else:
+-        _refuse(
+-            DECISION_TRANSCRIBE_CODES["record"],
+-            "`data` must be an object when present",
+-            "pass the decoded payload mapping, or omit the key",
+-        )
+-        raise AssertionError  # unreachable
+-
+-    payload = dict(data)
+-    payload_length = len(canonical_json(payload))
+-    if payload_length > PAYLOAD_MAX_CANONICAL_LENGTH:
+-        _refuse(
+-            DECISION_TRANSCRIBE_CODES["payload"],
+-            f"`data` is {payload_length} characters of canonical JSON, over the "
+-            f"{PAYLOAD_MAX_CANONICAL_LENGTH} bound",
+-            "keep the evidence where it belongs (an evidence pack) and record the decision that "
+-            "referenced it; a ledger line that carries a whole report cannot be hashed at a "
+-            "sane size",
+-        )
+-
+-    summary = _read_summary(data, type_value, round_number)
+-    if len(summary) > SUMMARY_MAX_LENGTH:
+-        _refuse(
+-            DECISION_TRANSCRIBE_CODES["summary"],
+-            f"the record's own sentence is {len(summary)} characters, over SUMMARY_MAX_LENGTH",
+-            "shorten what the producer writes as `summary`; transcription will not truncate a "
+-            "decision to fit a line",
+-        )
+-
+-    timestamp = record.get("timestamp")
+-    if not isinstance(timestamp, str) or not timestamp:
+-        _refuse(
+-            DECISION_TRANSCRIBE_CODES["timestamp"],
+-            "the record's `timestamp` is not a non-empty string",
+-            "the producer must stamp the record itself; transcription will not substitute the "
+-            "current time, because that would date a decision to when someone converted the file",
+-        )
+-
+-    draft: dict[str, object] = {
+-        "entryId": entry_id,
+-        "summary": summary,
+-        "outcome": _read_outcome(data),
+-        "createdAt": _normalize_to_utc_millis(timestamp),
+-        "kind": type_value,
+-        "payload": payload,
+-    }
+-    if round_number is not None:
+-        draft["round"] = round_number
+-
+-    # Rules 7 and 8: absent, never guessed and never null.
+-    dimension = data.get("dimension")
+-    if (
+-        isinstance(dimension, str)
+-        and DIMENSION_ID_PATTERN.match(dimension)
+-        and len(dimension) <= DIMENSION_ID_MAX_LENGTH
+-    ):
+-        draft["dimension"] = dimension
+-    operation_id = data.get("operationId")
+-    if isinstance(operation_id, str) and OPERATION_ID_PATTERN.match(operation_id):
+-        draft["operationId"] = operation_id
+-    return draft
+-
+-
+-def is_legacy_decision_record(line: object) -> bool:
+-    """Classify a decoded JSONL line so a migrated log may legally mix formats.
+-
+-    Shape-based only: a canonical entry is a *different* object, and guessing by "it has a
+-    timestamp" would misclassify the fork's own ledger lines.
+-    """
+-    if not isinstance(line, Mapping) or not line:
+-        return False
+-    keys = list(line.keys())
+-    if "type" not in line:
+-        return False
+-    return all(key in _RECORD_KEYS for key in keys)
+diff --git a/harness/iterate-harness/tests/kernel_fixtures/decision-log-chain.ok-01.json b/harness/iterate-harness/tests/kernel_fixtures/decision-log-chain.ok-01.json
+deleted file mode 100644
+index dc31b371..00000000
+--- a/harness/iterate-harness/tests/kernel_fixtures/decision-log-chain.ok-01.json
++++ /dev/null
+@@ -1,13 +0,0 @@
+-{
+-  "comment": "Cross-implementation anchor for the decision log chain (kernel/src/decision-log.ts). A line's bytes ARE canonicalJson(entry) — keys sorted by UTF-16 code unit, no insignificant whitespace — so prevEntryHash of line i+1 equals sha256_hex of line i, and genesis carries an empty prevEntryHash. Any language that can sort keys and sha256 can verify this file; the kernel test recomputes the hashes with an external tool (shasum/openssl), so a TypeScript-only chain cannot pass silently.",
+-  "lines": [
+-    "{\"createdAt\":\"2026-09-25T04:00:00.000Z\",\"entryId\":\"dl_01K2ABCDEFGHJKMNPQRSTVWXZ0\",\"outcome\":\"pass\",\"prevEntryHash\":\"\",\"sequence\":0,\"summary\":\"attach Finder; window matched the attached pid\"}",
+-    "{\"createdAt\":\"2026-09-25T04:00:01.000Z\",\"entryId\":\"dl_01K2ABCDEFGHJKMNPQRSTVWXZ1\",\"operationId\":\"op_01K2ABCDEFGHJKMNPQRSTVWXZ9\",\"outcome\":\"fail\",\"prevEntryHash\":\"f7c3b4198c27ad0e5947efd2d50dedced3e02f0171411fbf6c67f07e22d13d4d\",\"sequence\":1,\"summary\":\"act set-value refused: element not focusable\"}",
+-    "{\"createdAt\":\"2026-09-25T04:00:02.000Z\",\"entryId\":\"dl_01K2ABCDEFGHJKMNPQRSTVWXZ2\",\"outcome\":\"inconclusive\",\"prevEntryHash\":\"db250a8182952a7ceb4240bcfcc48f639d452514e6ee9e8401111a57127f69c3\",\"sequence\":2,\"summary\":\"observe timed out while the app was modal\"}"
+-  ],
+-  "hashes": [
+-    "f7c3b4198c27ad0e5947efd2d50dedced3e02f0171411fbf6c67f07e22d13d4d",
+-    "db250a8182952a7ceb4240bcfcc48f639d452514e6ee9e8401111a57127f69c3",
+-    "7b89c488c39f680343eec27cee805092140a43ef50e15f25a81133c1f154076b"
+-  ]
+-}
+diff --git a/harness/iterate-harness/tests/kernel_fixtures/decision-log-entry.ok-02.json b/harness/iterate-harness/tests/kernel_fixtures/decision-log-entry.ok-02.json
+deleted file mode 100644
+index 6ebd9db3..00000000
+--- a/harness/iterate-harness/tests/kernel_fixtures/decision-log-entry.ok-02.json
++++ /dev/null
+@@ -1,20 +0,0 @@
+-{
+-  "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-  "sequence": 2,
+-  "prevEntryHash": "5f9c1e7b0a3d6c8e2b4f1a0c3d5e7f9a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e",
+-  "operationId": "op_0123456789ABCDEFGHJKMNPQRT",
+-  "summary": "review_result(round 3): 2 findings, 1 blocking, across 2 dimensions",
+-  "outcome": "fail",
+-  "createdAt": "2026-10-11T02:28:11.042Z",
+-  "kind": "review_result",
+-  "round": 3,
+-  "dimension": "ui-consistency",
+-  "payload": {
+-    "findings": [
+-      { "dimension": "ui-consistency", "file": "src/client/index.ts", "severity": "medium", "summary": "hard-coded colour outside the token set" },
+-      { "dimension": "accessibility", "file": "src/client/index.ts", "severity": "blocking", "summary": "focus ring removed" }
+-    ],
+-    "blocking": 1,
+-    "dimensionsWithoutFindings": ["performance"]
+-  }
+-}
+diff --git a/harness/iterate-harness/tests/kernel_fixtures/decision-record-transcription.ok-01.json b/harness/iterate-harness/tests/kernel_fixtures/decision-record-transcription.ok-01.json
+deleted file mode 100644
+index c313d776..00000000
+--- a/harness/iterate-harness/tests/kernel_fixtures/decision-record-transcription.ok-01.json
++++ /dev/null
+@@ -1,260 +0,0 @@
+-{
+-  "comment": "Cross-implementation anchor for kernel/src/decision-log-transcribe.ts: how a decision record that the iterate ledgers ALREADY write maps onto the canonical ledger draft (5.8 R40 scenario 3, the 'three formats, one shape' convergence). A second implementation (the Python port in iterate-harness) is coded from this file, not from the TypeScript. Rules: (1) the record is an object with exactly the keys timestamp/round/type/data; an unknown key is REFUSED, never dropped. (2) type -> kind verbatim and must match ^[a-z][a-z0-9_]{0,31}$; no case folding, no renaming. (3) round is copied and must be an integer >= 0; data -> payload in full, and the canonical-JSON length of payload must stay <= 8192 characters. (4) createdAt is timestamp normalized to ISO-8601 UTC milliseconds ('Z', 3 digits). The INPUT must match ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|\\+\\-[0-9]{2}:[0-9]{2})$ -- an explicit zone is required, any offset converts to UTC, and fractional seconds TRUNCATE toward zero (drop the tail, never round up). Anything else is refused, including host-guessable spellings like 11/10/2026 02:28: one runtime reads those as US month/day and another refuses them, and a ledger whose dates depend on which runtime converted it is not evidence. (5) outcome is READ, never inferred from tone: data.outcome then data.status when one of pass|fail|blocked|inconclusive; else data.passed===true -> pass, data.passed===false -> fail; else inconclusive. (6) summary is the record's own sentence, first present and non-blank of data.summary, data.message, data.reason; when it carries none the label is `<kind> (round <round>)` (or just `<kind>` when round is absent) -- a label, not a claim; a sentence over SUMMARY_MAX_LENGTH=2048 is refused rather than truncated. (7) dimension is data.dimension when it matches ^[a-z0-9]+(?:-[a-z0-9]+)*$ and is <= 64 chars, otherwise ABSENT -- never substituted by kind or method name. (8) operationId is data.operationId when it matches ^op_[0-9A-HJKMNP-TV-Z]{26}$, otherwise absent. (9) entryId is supplied by the caller (ledger-owned randomness), which is why this fixture pins a literal id per case: a transcription that minted ids could not be compared across implementations. (10) SIZE-CASE EXPANSION, so no 9 KB literals clutter this file: when a case carries `blobRepeat: N`, set record.data[ case.blobKey ?? 'blob' ] to N repetitions of 'x' BEFORE transcribing; when it carries `summaryRepeat: N`, set record.data.summary to N repetitions of 's'. Expectations otherwise compare field by field; an absent field in `expect` must be absent from the result, not null.",
+-  "cases": [
+-    {
+-      "id": "review-result-full",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.042345+00:00",
+-        "round": 3,
+-        "type": "review_result",
+-        "data": {
+-          "summary": "round 3 review: 2 findings, 1 blocking, across 2 dimensions",
+-          "outcome": "fail",
+-          "dimension": "ui-consistency",
+-          "operationId": "op_0123456789ABCDEFGHJKMNPQRT",
+-          "findings": [
+-            {
+-              "dimension": "ui-consistency",
+-              "file": "src/client/index.ts",
+-              "severity": "medium",
+-              "summary": "hard-coded colour outside the token set"
+-            },
+-            {
+-              "dimension": "accessibility",
+-              "file": "src/client/index.ts",
+-              "severity": "blocking",
+-              "summary": "focus ring removed"
+-            }
+-          ]
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expect": {
+-        "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-        "summary": "round 3 review: 2 findings, 1 blocking, across 2 dimensions",
+-        "outcome": "fail",
+-        "createdAt": "2026-10-11T02:28:11.042Z",
+-        "kind": "review_result",
+-        "round": 3,
+-        "dimension": "ui-consistency",
+-        "operationId": "op_0123456789ABCDEFGHJKMNPQRT",
+-        "payload": {
+-          "summary": "round 3 review: 2 findings, 1 blocking, across 2 dimensions",
+-          "outcome": "fail",
+-          "dimension": "ui-consistency",
+-          "operationId": "op_0123456789ABCDEFGHJKMNPQRT",
+-          "findings": [
+-            {
+-              "dimension": "ui-consistency",
+-              "file": "src/client/index.ts",
+-              "severity": "medium",
+-              "summary": "hard-coded colour outside the token set"
+-            },
+-            {
+-              "dimension": "accessibility",
+-              "file": "src/client/index.ts",
+-              "severity": "blocking",
+-              "summary": "focus ring removed"
+-            }
+-          ]
+-        }
+-      }
+-    },
+-    {
+-      "id": "cst-timestamp-normalizes-to-utc-millis",
+-      "record": {
+-        "timestamp": "2026-10-11T10:28:11.042+08:00",
+-        "round": 7,
+-        "type": "validation",
+-        "data": {
+-          "passed": true,
+-          "command": "pytest -q"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expect": {
+-        "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-        "summary": "validation (round 7)",
+-        "outcome": "pass",
+-        "createdAt": "2026-10-11T02:28:11.042Z",
+-        "kind": "validation",
+-        "round": 7,
+-        "payload": {
+-          "passed": true,
+-          "command": "pytest -q"
+-        }
+-      }
+-    },
+-    {
+-      "id": "passed-false-is-fail-not-inconclusive",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.999Z",
+-        "round": 1,
+-        "type": "atomic_fix",
+-        "data": {
+-          "passed": false,
+-          "message": "guard post-check still red",
+-          "status": "error"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expect": {
+-        "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-        "summary": "guard post-check still red",
+-        "outcome": "fail",
+-        "createdAt": "2026-10-11T02:28:11.999Z",
+-        "kind": "atomic_fix",
+-        "round": 1,
+-        "payload": {
+-          "passed": false,
+-          "message": "guard post-check still red",
+-          "status": "error"
+-        }
+-      }
+-    },
+-    {
+-      "id": "silent-record-stays-inconclusive",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "type": "decision",
+-        "data": {
+-          "note": "deferred architectural fix to round 4"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expect": {
+-        "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-        "summary": "decision",
+-        "outcome": "inconclusive",
+-        "createdAt": "2026-10-11T02:28:11.000Z",
+-        "kind": "decision",
+-        "payload": {
+-          "note": "deferred architectural fix to round 4"
+-        }
+-      }
+-    },
+-    {
+-      "id": "dimension-that-is-not-a-kernel-id-is-absent-not-guessed",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": 2,
+-        "type": "report",
+-        "data": {
+-          "summary": "report for round 2",
+-          "outcome": "pass",
+-          "dimension": "UI Consistency"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expect": {
+-        "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-        "summary": "report for round 2",
+-        "outcome": "pass",
+-        "createdAt": "2026-10-11T02:28:11.000Z",
+-        "kind": "report",
+-        "round": 2,
+-        "payload": {
+-          "summary": "report for round 2",
+-          "outcome": "pass",
+-          "dimension": "UI Consistency"
+-        }
+-      }
+-    },
+-    {
+-      "id": "unknown-key-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": 1,
+-        "type": "decision",
+-        "author": "agent",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_RECORD"
+-    },
+-    {
+-      "id": "kind-needing-rewrite-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": 1,
+-        "type": "Review Result",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_KIND"
+-    },
+-    {
+-      "id": "negative-round-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": -1,
+-        "type": "decision",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_ROUND"
+-    },
+-    {
+-      "id": "unparseable-timestamp-refuses",
+-      "record": {
+-        "timestamp": "11/10/2026 02:28",
+-        "round": 1,
+-        "type": "decision",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_TIMESTAMP"
+-    },
+-    {
+-      "id": "payload-over-the-bound-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": 1,
+-        "type": "report",
+-        "data": {
+-          "blob": "x"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "blobRepeat": 9000,
+-      "blobKey": "blob",
+-      "expectError": "KERNEL_E_DECISION_PAYLOAD"
+-    },
+-    {
+-      "id": "sentence-over-summary-max-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": 1,
+-        "type": "report",
+-        "data": {
+-          "summary": "s"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "summaryRepeat": 2049,
+-      "expectError": "KERNEL_E_DECISION_SUMMARY"
+-    },
+-    {
+-      "id": "naive-local-timestamp-refuses",
+-      "record": {
+-        "timestamp": "11/10/2026 02:28",
+-        "round": 1,
+-        "type": "decision",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_TIMESTAMP"
+-    },
+-    {
+-      "id": "zone-less-timestamp-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.042",
+-        "round": 1,
+-        "type": "decision",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_TIMESTAMP"
+-    }
+-  ]
+-}
+diff --git a/harness/iterate-harness/tests/kernel_fixtures/invariant-report.ok-01.json b/harness/iterate-harness/tests/kernel_fixtures/invariant-report.ok-01.json
+index cb7e1740..9b73b649 100644
+--- a/harness/iterate-harness/tests/kernel_fixtures/invariant-report.ok-01.json
++++ b/harness/iterate-harness/tests/kernel_fixtures/invariant-report.ok-01.json
+@@ -21,7 +21,7 @@
+         "name": "typescript:npm run compile",
+         "kind": "command",
+         "ok": false,
+-        "detail": "exit 1 | npm error To see a list of scripts, run: | npm error   npm run | npm error A complete log of this run can be found in: /Users/ethanlin/.npm/_logs/2026-10-11T01_07_36_468Z-debug-0.log"
++        "detail": "exit 1 | npm error To see a list of scripts, run: | npm error   npm run | npm error A complete log of this run can be found in: /Users/<user>/.npm/_logs/2026-10-11T01_07_36_468Z-debug-0.log"
+       },
+       {
+         "name": "python:ruff check src/ ; rm -rf /",
+@@ -31,7 +31,7 @@
+       }
+     ]
+   },
+-  "expectedDigest": "iv_81373b5040663b9f56a4a0bc671ab55e0d92bc33e5980b5580f3e7cec5902332",
++  "expectedDigest": "iv_43e804c4a882ffc005388045770ab70da3368300d8eae4828805244190c1b64e",
+   "expectedFailingChecks": [
+     "ensure:iterate.config.yaml",
+     "typescript:npm run compile",
+@@ -289,7 +289,7 @@
+     "schemaVersion": "iterate.reverification/0.1",
+     "trigger": {
+       "kind": "invariant",
+-      "reportDigest": "iv_81373b5040663b9f56a4a0bc671ab55e0d92bc33e5980b5580f3e7cec5902332"
++      "reportDigest": "iv_43e804c4a882ffc005388045770ab70da3368300d8eae4828805244190c1b64e"
+     },
+     "targets": {
+       "recipeSteps": [
+diff --git a/harness/iterate-harness/tests/kernel_fixtures/manifest.json b/harness/iterate-harness/tests/kernel_fixtures/manifest.json
+index d0fd2589..49cc7749 100644
+--- a/harness/iterate-harness/tests/kernel_fixtures/manifest.json
++++ b/harness/iterate-harness/tests/kernel_fixtures/manifest.json
+@@ -1,6 +1,6 @@
+ {
+   "package": "iterate-kernel",
+-  "version": "0.1.7",
++  "version": "0.1.5",
+   "sourceRepo": "jingzhao-l/iterate-skill",
+   "sourcePath": "kernel/fixtures",
+   "comment": "Vendored half of a cross-language contract. Each fixture carries the rules it asserts, written so a second implementation can be coded from the file alone; this directory is that second implementation's anchor. The bytes here are deliberately NOT generated from the kernel: they are a copy pinned by sha256, so a change to the published contract shows up here as a red hash check rather than as a silent re-generation. test_kernel_fixtures.py enforces (1) vendor == manifest, (2) every entry names a consumer test that exists, (3) when KERNEL_FIXTURES_DIR points at a live kernel checkout, its bytes must match the pin too. Update procedure: bump kernel, npm pack iterate-kernel@<new>, copy the file, re-record sha256 here, then the consumer test must still pass — if it does not, the two implementations genuinely diverge and the kernel change is the bug, not this file.",
+@@ -15,33 +15,6 @@
+         "scripts/diff_kernel_implementations.py"
+       ]
+     },
+-    {
+-      "path": "decision-log-chain.ok-01.json",
+-      "sha256": "eb4586b0ee0cfc5224ba9a985c37fc25eeaaffe5bd8f34c83284d01a05aca4bd",
+-      "bytes": 1597,
+-      "consumedBy": [
+-        "src/iterate_harness/iterate/kernel_decision_log.py",
+-        "tests/test_iterate/test_kernel_decision_log.py"
+-      ]
+-    },
+-    {
+-      "path": "decision-log-entry.ok-02.json",
+-      "sha256": "d68a3730ac7a9fa766795e2567bb2bb5fdf7d103196aa8d665e76e65151410b1",
+-      "bytes": 813,
+-      "consumedBy": [
+-        "tests/test_iterate/test_kernel_decision_record.py"
+-      ]
+-    },
+-    {
+-      "path": "decision-record-transcription.ok-01.json",
+-      "sha256": "6b2d0e954319f8df0c722e388abbfbc32c937521e8481dcfb2fb6a3b11b75611",
+-      "bytes": 10067,
+-      "consumedBy": [
+-        "src/iterate_harness/iterate/kernel_decision_record.py",
+-        "tests/test_iterate/test_kernel_decision_record.py",
+-        "scripts/diff_kernel_implementations.py"
+-      ]
+-    },
+     {
+       "path": "dimension-context.ok-01.json",
+       "sha256": "464354bb9f0118121f1680c7a044510595b50a4e61d690e5a04b951cd98ddc2b",
+@@ -62,8 +35,8 @@
+     },
+     {
+       "path": "invariant-report.ok-01.json",
+-      "sha256": "384b88ba60d2ffe8fcd776847ea29fcb2edc6e20841a7e8997192b30ea04ab16",
+-      "bytes": 10385,
++      "sha256": "163b48130131e1ae90a85b1f018cbc272fa7191e5a7758e6c66c901bd594c246",
++      "bytes": 10383,
+       "consumedBy": [
+         "src/iterate_harness/iterate/invariant_report.py",
+         "tests/test_iterate/test_invariant_report.py",
+diff --git a/harness/iterate-harness/tests/test_iterate/test_glasspane_reverification.py b/harness/iterate-harness/tests/test_iterate/test_glasspane_reverification.py
+deleted file mode 100644
+index 430dab69..00000000
+--- a/harness/iterate-harness/tests/test_iterate/test_glasspane_reverification.py
++++ /dev/null
+@@ -1,216 +0,0 @@
+-"""Tests for the re-verification sending line (5.7 R40 scenario 1, this side).
+-
+-Every payload here has a source:
+-  * the evidence packs come from the published corpus (`kernel_fixtures/evidence-decision
+-    .ok-01.json`), i.e. archives the engine really wrote;
+-  * the refusal text is the shape the shipped `glasspane-mcp` actually answers with,
+-    captured live on 2026-10-12 (`GP_E_NOT_ATTACHED: no app attached | remedy: call
+-    attach first`);
+-  * the "engine outcome" strings are the transcription's own vocabulary, not a fixture's.
+-
+-The controls that matter are the refusals: a relay that invents a verdict, a runner that
+-sends a mutating call, or a misuse that silently returns coroutines are each given their
+-own named test.
+-"""
+-
+-from __future__ import annotations
+-
+-import asyncio
+-import json
+-from pathlib import Path
+-from typing import Any
+-
+-import pytest
+-
+-from iterate_harness.iterate.glasspane_reverification import (
+-    MUTATING_TOOLS,
+-    DeferredTarget,
+-    plan_calls,
+-    relay_answer,
+-    run_reverification,
+-    run_reverification_async,
+-)
+-from iterate_harness.iterate.invariant_report import (
+-    from_defensive_report,
+-    invariant_report_digest,
+-    re_verification_request_from_targets,
+-)
+-
+-CORPUS = Path(__file__).resolve().parents[1] / "kernel_fixtures"
+-
+-
+-def _real_pack() -> dict[str, Any]:
+-    """One archived evidence pack, exactly as the engine wrote it."""
+-    corpus = json.loads((CORPUS / "evidence-decision.ok-01.json").read_text(encoding="utf-8"))
+-    for case in corpus["cases"]:
+-        candidate = case.get("input")
+-        if isinstance(candidate, dict) and isinstance(candidate.get("operationId"), str):
+-            return candidate
+-    raise AssertionError("the corpus carries no real pack to relay; nothing here would be production-shaped")
+-
+-
+-def _failing_request() -> dict[str, Any]:
+-    ensure = ["README.md", "not-a-real-file.md"]
+-    commands: dict[str, list[str]] = {}
+-
+-    class _Violation:
+-        kind = "ensure"
+-        label = "ensure:not-a-real-file.md"
+-        detail = "missing file: not-a-real-file.md"
+-
+-    class _Report:
+-        passed = False
+-        checks_run = 2
+-        violations = [_Violation()]
+-
+-    report = from_defensive_report(ensure, commands, _Report())  # type: ignore[arg-type]
+-    request = re_verification_request_from_targets(report, {"operationIds": [_real_pack()["operationId"]]})
+-    assert request is not None, "a failing report must produce a request"
+-    assert request["trigger"]["reportDigest"] == invariant_report_digest(report)
+-    return request
+-
+-
+-# ------------------------------------------------------------------ the plan: read-only only
+-
+-
+-def test_only_read_only_calls_are_planned() -> None:
+-    calls, _deferred = plan_calls(_failing_request())
+-    names = {tool for tool, _args in calls}
+-    assert names, "a request with operation ids must plan at least one call"
+-    assert names & set(MUTATING_TOOLS) == set(), f"the sender planned a mutating call: {names & set(MUTATING_TOOLS)}"
+-    # The mixed request is the one that could tempt a mutation: it carries a step whose
+-    # kind is literally `act`.
+-    mixed_calls, _mixed_deferred = plan_calls(
+-        {"targets": {"recipeSteps": [{"kind": "act", "params": {}}], "operationIds": [_real_pack()["operationId"]]}}
+-    )
+-    assert {tool for tool, _args in mixed_calls} & set(MUTATING_TOOLS) == set()
+-
+-
+-def test_a_recipe_step_and_a_dimension_are_deferred_not_dropped() -> None:
+-    """Silently dropping them would make a partial re-verification read as a complete one."""
+-    calls, deferred = plan_calls(
+-        {
+-            "targets": {
+-                "recipeSteps": [{"kind": "act", "params": {"selector": {"role": "AXButton"}}}],
+-                "dimensions": ["security"],
+-            }
+-        }
+-    )
+-    assert calls == []
+-    kinds = {target.kind for target in deferred}
+-    assert kinds == {"recipeStep", "dimension"}
+-    assert all(target.reason for target in deferred)
+-
+-
+-def test_a_request_without_targets_defers_with_a_reason() -> None:
+-    _calls, deferred = plan_calls({"targets": {}})
+-    assert deferred and isinstance(deferred[0], DeferredTarget)
+-
+-
+-# ---------------------------------------------------------------------------- the relay
+-
+-
+-def test_a_real_pack_is_relayed_with_the_engines_own_outcome() -> None:
+-    pack = _real_pack()
+-    answer = relay_answer("gp_last_evidence", {"operationId": pack["operationId"]}, json.dumps({"evidencePack": pack}))
+-    assert answer.state == "answered"
+-    assert answer.operation_id == pack["operationId"]
+-    assert answer.outcome in {"pass", "fail", "inconclusive", "soft-breaker", "breaker"}
+-    assert answer.summary
+-
+-
+-def test_the_engines_refusal_line_is_relayed_as_a_refusal() -> None:
+-    # Captured live from the shipped shell on 2026-10-12 — this is what `gp_diagnose`
+-    # says when nothing is attached, and it is not JSON.
+-    text = "GP_E_NOT_ATTACHED: no app attached | remedy: call attach first"
+-    answer = relay_answer("gp_diagnose", {}, text)
+-    assert answer.state == "refused"
+-    assert answer.code == "GP_E_NOT_ATTACHED"
+-    assert answer.remedy == "call attach first", "the remedy is the part the agent can execute"
+-
+-
+-def test_an_answer_of_unknown_shape_is_reported_and_not_interpreted() -> None:
+-    for raw in ("not json at all", "{", json.dumps({"mystery": 1}), json.dumps(["array"]), 42):
+-        answer = relay_answer("gp_last_evidence", {}, raw)  # type: ignore[arg-type]
+-        assert answer.state == "unparseable", f"{raw!r} was classified as an answer"
+-
+-
+-def test_a_pack_that_cannot_be_transcribed_is_not_called_a_verdict() -> None:
+-    """The transcription answers `inconclusive` for *absent* fields by design.
+-
+-    Forwarding that as the engine's verdict would turn "this pack records nothing" into
+-    "the engine looked and could not tell", which is a different claim about the app.
+-    """
+-    answer = relay_answer("gp_last_evidence", {}, json.dumps({"evidencePack": {"schemaVersion": "glasspane.evidence/0.1"}}))
+-    assert answer.state == "unparseable"
+-    assert answer.code == "GP_E_PACK_INCOMPLETE"
+-    assert "operationId" in (answer.message or "")
+-    # A full pack still relays, so this is a gate on absence and not a blanket refusal.
+-    full = _real_pack()
+-    ok = relay_answer("gp_last_evidence", {}, json.dumps({"evidencePack": full}))
+-    assert ok.state == "answered"
+-
+-
+-# ------------------------------------------------------------------------- the runner
+-
+-
+-def test_no_channel_says_not_attempted_rather_than_returning_an_empty_agreement() -> None:
+-    run = run_reverification(_failing_request(), None)
+-    assert not run.attempted
+-    assert run.not_attempted_reason
+-    assert any("NOT attempted" in line for line in run.to_model_lines())
+-    assert not run.all_clean, "an unattempted run must never read as clean"
+-
+-
+-def test_the_sync_runner_refuses_an_async_host_instead_of_reliving_coroutines() -> None:
+-    async def host(_tool: str, _args: dict[str, Any]) -> str:
+-        return "{}"
+-
+-    run = run_reverification(_failing_request(), host)  # type: ignore[arg-type]
+-    assert run.attempted
+-    codes = {answer.code for answer in run.answers}
+-    assert "GP_E_ASYNC_HOST" in codes, "the misuse must be named, not filed as noise"
+-    assert all(answer.state == "unparseable" for answer in run.answers)
+-
+-
+-def test_the_async_runner_relays_what_the_engine_answered() -> None:
+-    pack = _real_pack()
+-    asked: list[str] = []
+-
+-    async def host(tool: str, arguments: dict[str, Any]) -> str:
+-        asked.append(tool)
+-        if tool == "gp_last_evidence":
+-            return json.dumps({"evidencePack": pack})
+-        return "GP_E_NOT_ATTACHED: no app attached | remedy: call attach first"
+-
+-    run = asyncio.run(run_reverification_async(_failing_request(), host))
+-    assert run.attempted
+-    assert set(asked) == {"gp_last_evidence", "gp_diagnose"}
+-    states = {answer.state for answer in run.answers}
+-    assert states == {"answered", "refused"}
+-    assert not run.all_clean, "an engine refusal in the set means the run is not clean"
+-    text = "\n".join(run.to_model_lines())
+-    assert pack["operationId"] in text and "GP_E_NOT_ATTACHED" in text and "call attach first" in text
+-
+-
+-def test_a_channel_that_throws_is_reported_as_a_failed_call_not_a_missing_answer() -> None:
+-    def host(_tool: str, _args: dict[str, Any]) -> str:
+-        raise ConnectionError("glasspane-mcp exited")
+-
+-    run = run_reverification(_failing_request(), host)
+-    assert run.attempted and run.answers
+-    assert all(answer.code == "GP_E_CHANNEL" for answer in run.answers)
+-    assert all(answer.remedy for answer in run.answers)
+-
+-
+-def test_the_request_digest_is_the_one_the_invariant_report_carries() -> None:
+-    request = _failing_request()
+-    run = run_reverification(request, None)
+-    assert run.request_digest == request["trigger"]["reportDigest"]
+-    assert run.request_digest.startswith("iv_")
+-
+-
+-@pytest.mark.parametrize("tool", MUTATING_TOOLS)
+-def test_a_mutating_tool_name_can_never_reach_the_engine(tool: str) -> None:
+-    calls, _deferred = plan_calls({"targets": {"operationIds": [_real_pack()["operationId"]]}})
+-    assert all(name != tool for name, _args in calls)
+diff --git a/harness/iterate-harness/tests/test_iterate/test_kernel_decision_log.py b/harness/iterate-harness/tests/test_iterate/test_kernel_decision_log.py
+deleted file mode 100644
+index 0fbaa885..00000000
+--- a/harness/iterate-harness/tests/test_iterate/test_kernel_decision_log.py
++++ /dev/null
+@@ -1,179 +0,0 @@
+-"""The decision-log hash chain, in Python, pinned to the kernel's own anchor.
+-
+-The anchor (``decision-log-chain.ok-01.json``) is shared: the kernel test recomputes its hashes
+-with ``openssl``/``shasum`` and this suite recomputes them with ``hashlib``, both from the stored
+-bytes. If the two languages disagreed on canonical JSON or the hash rule, the recomputed values
+-would not match the pinned ones — which is the whole point of a cross-implementation anchor
+-rather than a fixture generated from the code under test.
+-
+-Everything the ledger refuses (broken link, non-canonical storage, a forged chain field, a
+-group-writable directory) is asserted here too, because a ledger that appends onto a broken tail
+-is forging its own continuity.
+-"""
+-
+-from __future__ import annotations
+-
+-import hashlib
+-import json
+-import os
+-from pathlib import Path
+-from typing import Any
+-
+-import pytest
+-
+-from iterate_harness.iterate.canonical_json import canonical_json
+-from iterate_harness.iterate.kernel_decision_log import (
+-    DECISION_LOG_CODES,
+-    KernelDecisionLogError,
+-    append_decision_log_entry,
+-    build_decision_log_entry,
+-    decision_log_entry_hash,
+-    decision_log_head,
+-    new_decision_entry_id,
+-    read_decision_log,
+-    serialize_decision_log_entry,
+-    verify_decision_log_text,
+-)
+-
+-CORPUS = Path(__file__).resolve().parents[1] / "kernel_fixtures"
+-
+-
+-def _chain() -> dict[str, Any]:
+-    path = CORPUS / "decision-log-chain.ok-01.json"
+-    assert path.is_file(), "decision-log-chain.ok-01.json missing from the vendored corpus"
+-    return json.loads(path.read_text(encoding="utf-8"))
+-
+-
+-def _ledger_dir(tmp_path: Path) -> Path:
+-    d = tmp_path / "ledger"
+-    d.mkdir(mode=0o700)
+-    return d
+-
+-
+-def _draft(entry_id: str, outcome: str = "pass", **extra: object) -> dict[str, object]:
+-    base: dict[str, object] = {
+-        "entryId": entry_id,
+-        "summary": "attach matched the window the action targeted",
+-        "outcome": outcome,
+-        "createdAt": "2026-09-25T04:00:00.000Z",
+-    }
+-    base.update(extra)
+-    return base
+-
+-
+-def test_python_hashlib_reproduces_every_pinned_chain_hash() -> None:
+-    fx = _chain()
+-    for i, line in enumerate(fx["lines"]):
+-        obj = json.loads(line)
+-        assert canonical_json(obj) == line, f"line {i}: Python canonicaliser drifted from the anchor"
+-        assert hashlib.sha256(line.encode("utf-8")).hexdigest() == fx["hashes"][i], f"line {i} hash"
+-
+-
+-def test_the_pinned_ledger_verifies_and_links() -> None:
+-    fx = _chain()
+-    text = "\n".join(fx["lines"]) + "\n"
+-    result = verify_decision_log_text(text)
+-    assert result.ok, result.reason
+-    assert [e.sequence for e in result.entries] == [0, 1, 2]
+-    # genesis prev is empty; each later line prev equals the sha of the line before it.
+-    assert result.entries[0].prev_entry_hash == ""
+-    assert result.entries[1].prev_entry_hash == fx["hashes"][0]
+-
+-
+-def test_a_one_byte_edit_to_the_first_line_breaks_the_link_at_the_second() -> None:
+-    fx = _chain()
+-    tampered = list(fx["lines"])
+-    tampered[0] = tampered[0].replace('"pass"', '"fail"')
+-    result = verify_decision_log_text("\n".join(tampered) + "\n")
+-    assert not result.ok
+-    assert result.broken_kind == "chain"
+-    assert result.first_broken_line == 2
+-
+-
+-def test_a_non_canonical_storage_form_is_caught_not_rehashed() -> None:
+-    fx = _chain()
+-    spaced = fx["lines"][0].replace('","', '", "')  # valid JSON, not canonical bytes
+-    result = verify_decision_log_text(spaced + "\n")
+-    assert not result.ok and result.broken_kind == "corrupt"
+-    assert "canonical" in (result.reason or "")
+-
+-
+-def test_append_builds_a_chain_whose_links_the_reader_recomputes(tmp_path: Path) -> None:
+-    path = str(_ledger_dir(tmp_path) / "decisions.jsonl")
+-    first = append_decision_log_entry(path, _draft(new_decision_entry_id()))
+-    second = append_decision_log_entry(path, _draft(new_decision_entry_id(), "fail"))
+-    assert (first.sequence, second.sequence) == (0, 1)
+-    assert second.prev_entry_hash == decision_log_entry_hash(first)
+-
+-    verified = read_decision_log(path)
+-    assert verified.ok, verified.reason
+-    assert len(verified.entries) == 2
+-
+-    # Stored bytes equal the canonical form; hash of line 0 recomputes line 1's prev.
+-    lines = Path(path).read_text(encoding="utf-8").splitlines()
+-    assert lines[1].startswith('{"createdAt"')  # keys sorted, so createdAt leads
+-    assert hashlib.sha256(lines[0].encode("utf-8")).hexdigest() == json.loads(lines[1])["prevEntryHash"]
+-
+-
+-def test_the_file_is_0600_in_a_directory_that_is_not_group_writable(tmp_path: Path) -> None:
+-    d = _ledger_dir(tmp_path)
+-    path = str(d / "decisions.jsonl")
+-    append_decision_log_entry(path, _draft(new_decision_entry_id()))
+-    assert os.stat(path).st_mode & 0o777 == 0o600
+-
+-
+-def test_a_group_writable_directory_is_refused(tmp_path: Path) -> None:
+-    d = tmp_path / "loose"
+-    d.mkdir()
+-    # mkdir(mode=...) is masked by umask, so the guard would never see a loose directory.
+-    os.chmod(d, 0o777)
+-    path = str(d / "decisions.jsonl")
+-    with pytest.raises(KernelDecisionLogError) as caught:
+-        append_decision_log_entry(path, _draft(new_decision_entry_id()))
+-    assert caught.value.code == DECISION_LOG_CODES["location"]
+-
+-
+-def test_a_relative_path_is_refused(tmp_path: Path) -> None:
+-    with pytest.raises(KernelDecisionLogError) as caught:
+-        read_decision_log("relative/ledger.jsonl")
+-    assert caught.value.code == DECISION_LOG_CODES["path"]
+-
+-
+-def test_a_caller_cannot_send_chain_fields(tmp_path: Path) -> None:
+-    path = str(_ledger_dir(tmp_path) / "decisions.jsonl")
+-    with pytest.raises(KernelDecisionLogError) as caught:
+-        append_decision_log_entry(path, {"entryId": new_decision_entry_id(), "summary": "s", "outcome": "pass",
+-                                          "createdAt": "2026-09-25T04:00:00.000Z", "sequence": 0})
+-    assert caught.value.code == DECISION_LOG_CODES["draft"]
+-    assert not Path(path).exists(), "a refused draft must not touch disk"
+-
+-
+-def test_extended_fields_survive_the_round_trip_and_absent_means_absent(tmp_path: Path) -> None:
+-    path = str(_ledger_dir(tmp_path) / "decisions.jsonl")
+-    entry = append_decision_log_entry(path, _draft(
+-        new_decision_entry_id(),
+-        kind="review_result", round=3, dimension="ui-consistency", payload={"blocking": 1},
+-    ))
+-    assert entry.kind == "review_result" and entry.round_number == 3
+-    line = Path(path).read_text(encoding="utf-8").rstrip("\n")
+-    assert '"kind":"review_result"' in line and '"payload":{"blocking":1}' in line
+-    assert "null" not in line, "an absent optional field is spelled by omission, never by null"
+-    assert "operationId" not in json.loads(line)
+-
+-
+-def test_build_decision_log_entry_matches_the_ledger_head(tmp_path: Path) -> None:
+-    path = str(_ledger_dir(tmp_path) / "decisions.jsonl")
+-    append_decision_log_entry(path, _draft(new_decision_entry_id()))
+-    sequence, prev = decision_log_head(path)
+-    entry = build_decision_log_entry(_draft(new_decision_entry_id(), "fail"), sequence, prev)
+-    assert entry.sequence == 1 and entry.prev_entry_hash == prev
+-    assert serialize_decision_log_entry(entry) == canonical_json(entry.to_json_obj())
+-
+-
+-def test_entry_id_is_crockford_ulid_and_time_sortable() -> None:
+-    early = new_decision_entry_id(0)
+-    late = new_decision_entry_id(10**12)
+-    assert early.startswith("dl_") and len(early) == 29
+-    for ch in early[3:]:
+-        assert ch in "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+-    assert early[3:13] < late[3:13], "the 10-char time prefix must sort by ms"
+diff --git a/harness/iterate-harness/tests/test_iterate/test_kernel_decision_record.py b/harness/iterate-harness/tests/test_iterate/test_kernel_decision_record.py
+deleted file mode 100644
+index 862e28fa..00000000
+--- a/harness/iterate-harness/tests/test_iterate/test_kernel_decision_record.py
++++ /dev/null
+@@ -1,136 +0,0 @@
+-"""The record→entry transcription, driven entirely by the kernel's fixture.
+-
+-Scenario 3 (§8.5 / R40) claims the two ecosystems' decision logs become ONE shape. That claim
+-is only checkable if the Python side is coded from the same anchor the TypeScript side is:
+-``kernel/fixtures/decision-record-transcription.ok-01.json`` carries the rules in its
+-``comment`` and the expected values in its cases, and nothing here re-states a rule as a
+-literal — an expectation written into this file would only prove the test and the code agree
+-with each other.
+-
+-The negative controls at the bottom are not in the fixture. They hold the two properties the
+-conversion is actually for: an absent optional field stays absent (a ``null`` would change the
+-canonical bytes the chain hashes), and a timestamp is not something the host gets to guess.
+-"""
+-
+-from __future__ import annotations
+-
+-import json
+-from pathlib import Path
+-from typing import Any
+-
+-import pytest
+-
+-from iterate_harness.iterate.canonical_json import canonical_json
+-from iterate_harness.iterate.kernel_decision_record import (
+-    DECISION_TRANSCRIBE_CODES,
+-    KernelDecisionTranscribeError,
+-    decision_log_draft_from_record,
+-    is_legacy_decision_record,
+-)
+-
+-CORPUS = Path(__file__).resolve().parents[1] / "kernel_fixtures"
+-DRAFT_FIELDS = (
+-    "entryId",
+-    "summary",
+-    "outcome",
+-    "createdAt",
+-    "kind",
+-    "round",
+-    "dimension",
+-    "operationId",
+-    "payload",
+-)
+-
+-
+-def _fixture() -> dict[str, Any]:
+-    path = CORPUS / "decision-record-transcription.ok-01.json"
+-    assert path.is_file(), (
+-        "decision-record-transcription.ok-01.json is missing from the vendored corpus; restore "
+-        "it from iterate-kernel's fixtures/ and re-pin it in manifest.json"
+-    )
+-    return json.loads(path.read_text(encoding="utf-8"))
+-
+-
+-def _expand(case: dict[str, Any]) -> dict[str, Any]:
+-    """Rule 10 of the fixture: size cases stay readable by repeating a character here."""
+-    record = json.loads(json.dumps(case["record"]))
+-    if "blobRepeat" in case:
+-        record["data"][case.get("blobKey", "blob")] = "x" * case["blobRepeat"]
+-    if "summaryRepeat" in case:
+-        record["data"]["summary"] = "s" * case["summaryRepeat"]
+-    return record
+-
+-
+-def _cases() -> list[dict[str, Any]]:
+-    return _fixture()["cases"]
+-
+-
+-@pytest.mark.parametrize("case", [c for c in _cases() if "expect" in c], ids=lambda c: c["id"])
+-def test_a_record_transcribes_to_the_pinned_draft(case: dict[str, Any]) -> None:
+-    draft = decision_log_draft_from_record(_expand(case), case["entryId"])
+-    expected = case["expect"]
+-    for field, value in expected.items():
+-        assert draft[field] == value, f"{case['id']}: {field}"
+-    for field in DRAFT_FIELDS:
+-        if field not in expected:
+-            assert field not in draft, f"{case['id']}: {field} must be ABSENT, not null"
+-
+-
+-@pytest.mark.parametrize("case", [c for c in _cases() if "expectError" in c], ids=lambda c: c["id"])
+-def test_an_untranscribable_record_refuses_by_name(case: dict[str, Any]) -> None:
+-    with pytest.raises(KernelDecisionTranscribeError) as caught:
+-        decision_log_draft_from_record(_expand(case), case["entryId"])
+-    assert caught.value.code == case["expectError"]
+-    # A refusal the caller cannot act on is not a remedy, it is a stack trace with a name.
+-    assert caught.value.remedy
+-
+-
+-def test_the_refusal_codes_are_the_ones_the_documentation_names() -> None:
+-    used = {c["expectError"] for c in _cases() if "expectError" in c}
+-    assert used <= set(DECISION_TRANSCRIBE_CODES.values()), used - set(DECISION_TRANSCRIBE_CODES.values())
+-    assert DECISION_TRANSCRIBE_CODES["payload"] in used
+-    assert DECISION_TRANSCRIBE_CODES["summary"] in used
+-    assert DECISION_TRANSCRIBE_CODES["timestamp"] in used
+-
+-
+-def test_an_absent_optional_field_is_absent_not_null() -> None:
+-    """The chain hashes canonical bytes, so `null` and "not there" are different ledgers."""
+-    draft = decision_log_draft_from_record(
+-        {"timestamp": "2026-10-11T02:28:11.000Z", "type": "decision", "data": {}},
+-        "dl_0123456789ABCDEFGHJKMNPQRT",
+-    )
+-    assert "round" not in draft and "dimension" not in draft and "operationId" not in draft
+-    assert None not in draft.values()
+-    assert "null" not in canonical_json(draft)
+-
+-
+-def test_a_timestamp_the_host_would_have_to_guess_is_refused() -> None:
+-    """`11/10/2026 02:28` is a real V8 success and a real Python refusal — see rule 4."""
+-    for raw in ("11/10/2026 02:28", "2026-10-11 02:28:11", "2026-10-11T02:28:11", "2026-10-11"):
+-        with pytest.raises(KernelDecisionTranscribeError) as caught:
+-            decision_log_draft_from_record(
+-                {"timestamp": raw, "round": 1, "type": "decision", "data": {}},
+-                "dl_0123456789ABCDEFGHJKMNPQRT",
+-            )
+-        assert caught.value.code == DECISION_TRANSCRIBE_CODES["timestamp"], raw
+-
+-
+-def test_offsets_and_micro_seconds_normalize_without_rounding_up() -> None:
+-    draft = decision_log_draft_from_record(
+-        {"timestamp": "2026-10-11T10:28:11.9999+08:00", "round": 1, "type": "report", "data": {}},
+-        "dl_0123456789ABCDEFGHJKMNPQRT",
+-    )
+-    # 02:28:11.999 UTC: the 4th digit truncates toward zero rather than rounding to .000+.
+-    assert draft["createdAt"] == "2026-10-11T02:28:11.999Z"
+-
+-
+-def test_is_legacy_decision_record_separates_the_two_shapes() -> None:
+-    assert is_legacy_decision_record({"timestamp": "x", "round": 1, "type": "decision", "data": {}})
+-    assert is_legacy_decision_record({"timestamp": "x", "type": "decision"})
+-    assert not is_legacy_decision_record(
+-        {"entryId": "dl_0", "sequence": 0, "prevEntryHash": "", "summary": "s", "outcome": "pass", "createdAt": "x"}
+-    )
+-    assert not is_legacy_decision_record({"timestamp": "x", "type": "decision", "author": "agent"})
+-    assert not is_legacy_decision_record([])
+-    assert not is_legacy_decision_record("timestamp=1")
+-
+diff --git a/kernel/README.md b/kernel/README.md
+index c8c4c278..29a4f19c 100644
+--- a/kernel/README.md
++++ b/kernel/README.md
+@@ -34,8 +34,7 @@ APIs it actually uses.
+ | --- | --- |
+ | `evidence-pack` / `parse` | the evidence pack shape, and parsing/validating one |
+ | `evidence-decision` | the **transcription**: evidence (attribution level, circuit-breaker level, pass/fail/inconclusive) → a decision outcome and a human summary. It reads fields the engine already decided; it never infers. |
+-| `decision-log-entry` / `decision-log` | the append-only decision-log entry and the `opID ↔ entry` hash chain that makes it auditable. The entry carries the producer's own `kind`, its `round`, the `dimension` a decision served and a bounded `payload` — all optional, so chains written before them keep their bytes and their digests. |
+-| `decision-log-transcribe` | the mapping from a decision record that the iterate ledgers already write (`{timestamp, round, type, data}` JSONL, produced independently in Python and TypeScript) onto a canonical draft. Rules live in `fixtures/decision-record-transcription.ok-01.json` so the second implementation is coded from the fixture, not from this package. |
++| `decision-log-entry` / `decision-log` | the append-only decision-log entry and the `opID ↔ entry` hash chain that makes it auditable |
+ | `dimension-context` / `parse` | the dimension-coverage transcription: a plan plus what the engine actually recorded → verified / unverified / unplanned, and one line to put in a summary. It validates id *shape*, never which ids exist — that list belongs to whoever configured the run. |
+ | `run-plan` / `parse` | the plan that `dimension-context` needs and refuses to invent: which dimensions a run intends to cover, in the caller's order, with the declared source. It carries a **digest** (`rp_` + sha256 of the canonical form) so a ledger line can state which plan a run was held to, and a reader can notice the plan changed mid-run. Nothing here reads a config file — producing a plan is whoever configures the run's job, and that keeps the kernel from learning a consumer's file format. |
+ | `invariant-report` / `parse` | what the invariant runner may state about its own checks, and the re-verification a failure asks for. It refuses a report that says `pass` while carrying a failed check, and it turns an `error` (a check that could not run) into **no** request: re-verifying the app would answer a question nobody measured. |
+diff --git a/kernel/fixtures/decision-log-entry.ok-02.json b/kernel/fixtures/decision-log-entry.ok-02.json
+deleted file mode 100644
+index 6ebd9db3..00000000
+--- a/kernel/fixtures/decision-log-entry.ok-02.json
++++ /dev/null
+@@ -1,20 +0,0 @@
+-{
+-  "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-  "sequence": 2,
+-  "prevEntryHash": "5f9c1e7b0a3d6c8e2b4f1a0c3d5e7f9a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e",
+-  "operationId": "op_0123456789ABCDEFGHJKMNPQRT",
+-  "summary": "review_result(round 3): 2 findings, 1 blocking, across 2 dimensions",
+-  "outcome": "fail",
+-  "createdAt": "2026-10-11T02:28:11.042Z",
+-  "kind": "review_result",
+-  "round": 3,
+-  "dimension": "ui-consistency",
+-  "payload": {
+-    "findings": [
+-      { "dimension": "ui-consistency", "file": "src/client/index.ts", "severity": "medium", "summary": "hard-coded colour outside the token set" },
+-      { "dimension": "accessibility", "file": "src/client/index.ts", "severity": "blocking", "summary": "focus ring removed" }
+-    ],
+-    "blocking": 1,
+-    "dimensionsWithoutFindings": ["performance"]
+-  }
+-}
+diff --git a/kernel/fixtures/decision-record-transcription.ok-01.json b/kernel/fixtures/decision-record-transcription.ok-01.json
+deleted file mode 100644
+index c313d776..00000000
+--- a/kernel/fixtures/decision-record-transcription.ok-01.json
++++ /dev/null
+@@ -1,260 +0,0 @@
+-{
+-  "comment": "Cross-implementation anchor for kernel/src/decision-log-transcribe.ts: how a decision record that the iterate ledgers ALREADY write maps onto the canonical ledger draft (5.8 R40 scenario 3, the 'three formats, one shape' convergence). A second implementation (the Python port in iterate-harness) is coded from this file, not from the TypeScript. Rules: (1) the record is an object with exactly the keys timestamp/round/type/data; an unknown key is REFUSED, never dropped. (2) type -> kind verbatim and must match ^[a-z][a-z0-9_]{0,31}$; no case folding, no renaming. (3) round is copied and must be an integer >= 0; data -> payload in full, and the canonical-JSON length of payload must stay <= 8192 characters. (4) createdAt is timestamp normalized to ISO-8601 UTC milliseconds ('Z', 3 digits). The INPUT must match ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|\\+\\-[0-9]{2}:[0-9]{2})$ -- an explicit zone is required, any offset converts to UTC, and fractional seconds TRUNCATE toward zero (drop the tail, never round up). Anything else is refused, including host-guessable spellings like 11/10/2026 02:28: one runtime reads those as US month/day and another refuses them, and a ledger whose dates depend on which runtime converted it is not evidence. (5) outcome is READ, never inferred from tone: data.outcome then data.status when one of pass|fail|blocked|inconclusive; else data.passed===true -> pass, data.passed===false -> fail; else inconclusive. (6) summary is the record's own sentence, first present and non-blank of data.summary, data.message, data.reason; when it carries none the label is `<kind> (round <round>)` (or just `<kind>` when round is absent) -- a label, not a claim; a sentence over SUMMARY_MAX_LENGTH=2048 is refused rather than truncated. (7) dimension is data.dimension when it matches ^[a-z0-9]+(?:-[a-z0-9]+)*$ and is <= 64 chars, otherwise ABSENT -- never substituted by kind or method name. (8) operationId is data.operationId when it matches ^op_[0-9A-HJKMNP-TV-Z]{26}$, otherwise absent. (9) entryId is supplied by the caller (ledger-owned randomness), which is why this fixture pins a literal id per case: a transcription that minted ids could not be compared across implementations. (10) SIZE-CASE EXPANSION, so no 9 KB literals clutter this file: when a case carries `blobRepeat: N`, set record.data[ case.blobKey ?? 'blob' ] to N repetitions of 'x' BEFORE transcribing; when it carries `summaryRepeat: N`, set record.data.summary to N repetitions of 's'. Expectations otherwise compare field by field; an absent field in `expect` must be absent from the result, not null.",
+-  "cases": [
+-    {
+-      "id": "review-result-full",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.042345+00:00",
+-        "round": 3,
+-        "type": "review_result",
+-        "data": {
+-          "summary": "round 3 review: 2 findings, 1 blocking, across 2 dimensions",
+-          "outcome": "fail",
+-          "dimension": "ui-consistency",
+-          "operationId": "op_0123456789ABCDEFGHJKMNPQRT",
+-          "findings": [
+-            {
+-              "dimension": "ui-consistency",
+-              "file": "src/client/index.ts",
+-              "severity": "medium",
+-              "summary": "hard-coded colour outside the token set"
+-            },
+-            {
+-              "dimension": "accessibility",
+-              "file": "src/client/index.ts",
+-              "severity": "blocking",
+-              "summary": "focus ring removed"
+-            }
+-          ]
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expect": {
+-        "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-        "summary": "round 3 review: 2 findings, 1 blocking, across 2 dimensions",
+-        "outcome": "fail",
+-        "createdAt": "2026-10-11T02:28:11.042Z",
+-        "kind": "review_result",
+-        "round": 3,
+-        "dimension": "ui-consistency",
+-        "operationId": "op_0123456789ABCDEFGHJKMNPQRT",
+-        "payload": {
+-          "summary": "round 3 review: 2 findings, 1 blocking, across 2 dimensions",
+-          "outcome": "fail",
+-          "dimension": "ui-consistency",
+-          "operationId": "op_0123456789ABCDEFGHJKMNPQRT",
+-          "findings": [
+-            {
+-              "dimension": "ui-consistency",
+-              "file": "src/client/index.ts",
+-              "severity": "medium",
+-              "summary": "hard-coded colour outside the token set"
+-            },
+-            {
+-              "dimension": "accessibility",
+-              "file": "src/client/index.ts",
+-              "severity": "blocking",
+-              "summary": "focus ring removed"
+-            }
+-          ]
+-        }
+-      }
+-    },
+-    {
+-      "id": "cst-timestamp-normalizes-to-utc-millis",
+-      "record": {
+-        "timestamp": "2026-10-11T10:28:11.042+08:00",
+-        "round": 7,
+-        "type": "validation",
+-        "data": {
+-          "passed": true,
+-          "command": "pytest -q"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expect": {
+-        "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-        "summary": "validation (round 7)",
+-        "outcome": "pass",
+-        "createdAt": "2026-10-11T02:28:11.042Z",
+-        "kind": "validation",
+-        "round": 7,
+-        "payload": {
+-          "passed": true,
+-          "command": "pytest -q"
+-        }
+-      }
+-    },
+-    {
+-      "id": "passed-false-is-fail-not-inconclusive",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.999Z",
+-        "round": 1,
+-        "type": "atomic_fix",
+-        "data": {
+-          "passed": false,
+-          "message": "guard post-check still red",
+-          "status": "error"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expect": {
+-        "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-        "summary": "guard post-check still red",
+-        "outcome": "fail",
+-        "createdAt": "2026-10-11T02:28:11.999Z",
+-        "kind": "atomic_fix",
+-        "round": 1,
+-        "payload": {
+-          "passed": false,
+-          "message": "guard post-check still red",
+-          "status": "error"
+-        }
+-      }
+-    },
+-    {
+-      "id": "silent-record-stays-inconclusive",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "type": "decision",
+-        "data": {
+-          "note": "deferred architectural fix to round 4"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expect": {
+-        "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-        "summary": "decision",
+-        "outcome": "inconclusive",
+-        "createdAt": "2026-10-11T02:28:11.000Z",
+-        "kind": "decision",
+-        "payload": {
+-          "note": "deferred architectural fix to round 4"
+-        }
+-      }
+-    },
+-    {
+-      "id": "dimension-that-is-not-a-kernel-id-is-absent-not-guessed",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": 2,
+-        "type": "report",
+-        "data": {
+-          "summary": "report for round 2",
+-          "outcome": "pass",
+-          "dimension": "UI Consistency"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expect": {
+-        "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-        "summary": "report for round 2",
+-        "outcome": "pass",
+-        "createdAt": "2026-10-11T02:28:11.000Z",
+-        "kind": "report",
+-        "round": 2,
+-        "payload": {
+-          "summary": "report for round 2",
+-          "outcome": "pass",
+-          "dimension": "UI Consistency"
+-        }
+-      }
+-    },
+-    {
+-      "id": "unknown-key-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": 1,
+-        "type": "decision",
+-        "author": "agent",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_RECORD"
+-    },
+-    {
+-      "id": "kind-needing-rewrite-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": 1,
+-        "type": "Review Result",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_KIND"
+-    },
+-    {
+-      "id": "negative-round-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": -1,
+-        "type": "decision",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_ROUND"
+-    },
+-    {
+-      "id": "unparseable-timestamp-refuses",
+-      "record": {
+-        "timestamp": "11/10/2026 02:28",
+-        "round": 1,
+-        "type": "decision",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_TIMESTAMP"
+-    },
+-    {
+-      "id": "payload-over-the-bound-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": 1,
+-        "type": "report",
+-        "data": {
+-          "blob": "x"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "blobRepeat": 9000,
+-      "blobKey": "blob",
+-      "expectError": "KERNEL_E_DECISION_PAYLOAD"
+-    },
+-    {
+-      "id": "sentence-over-summary-max-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.000Z",
+-        "round": 1,
+-        "type": "report",
+-        "data": {
+-          "summary": "s"
+-        }
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "summaryRepeat": 2049,
+-      "expectError": "KERNEL_E_DECISION_SUMMARY"
+-    },
+-    {
+-      "id": "naive-local-timestamp-refuses",
+-      "record": {
+-        "timestamp": "11/10/2026 02:28",
+-        "round": 1,
+-        "type": "decision",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_TIMESTAMP"
+-    },
+-    {
+-      "id": "zone-less-timestamp-refuses",
+-      "record": {
+-        "timestamp": "2026-10-11T02:28:11.042",
+-        "round": 1,
+-        "type": "decision",
+-        "data": {}
+-      },
+-      "entryId": "dl_0123456789ABCDEFGHJKMNPQRT",
+-      "expectError": "KERNEL_E_DECISION_TIMESTAMP"
+-    }
+-  ]
+-}
+diff --git a/kernel/fixtures/invariant-report.ok-01.json b/kernel/fixtures/invariant-report.ok-01.json
+index cb7e1740..9b73b649 100644
+--- a/kernel/fixtures/invariant-report.ok-01.json
++++ b/kernel/fixtures/invariant-report.ok-01.json
+@@ -21,7 +21,7 @@
+         "name": "typescript:npm run compile",
+         "kind": "command",
+         "ok": false,
+-        "detail": "exit 1 | npm error To see a list of scripts, run: | npm error   npm run | npm error A complete log of this run can be found in: /Users/ethanlin/.npm/_logs/2026-10-11T01_07_36_468Z-debug-0.log"
++        "detail": "exit 1 | npm error To see a list of scripts, run: | npm error   npm run | npm error A complete log of this run can be found in: /Users/<user>/.npm/_logs/2026-10-11T01_07_36_468Z-debug-0.log"
+       },
+       {
+         "name": "python:ruff check src/ ; rm -rf /",
+@@ -31,7 +31,7 @@
+       }
+     ]
+   },
+-  "expectedDigest": "iv_81373b5040663b9f56a4a0bc671ab55e0d92bc33e5980b5580f3e7cec5902332",
++  "expectedDigest": "iv_43e804c4a882ffc005388045770ab70da3368300d8eae4828805244190c1b64e",
+   "expectedFailingChecks": [
+     "ensure:iterate.config.yaml",
+     "typescript:npm run compile",
+@@ -289,7 +289,7 @@
+     "schemaVersion": "iterate.reverification/0.1",
+     "trigger": {
+       "kind": "invariant",
+-      "reportDigest": "iv_81373b5040663b9f56a4a0bc671ab55e0d92bc33e5980b5580f3e7cec5902332"
++      "reportDigest": "iv_43e804c4a882ffc005388045770ab70da3368300d8eae4828805244190c1b64e"
+     },
+     "targets": {
+       "recipeSteps": [
+diff --git a/kernel/package-lock.json b/kernel/package-lock.json
+index 17a46fbf..d72fd7e9 100644
+--- a/kernel/package-lock.json
++++ b/kernel/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "iterate-kernel",
+-  "version": "0.1.7",
++  "version": "0.1.5",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "iterate-kernel",
+-      "version": "0.1.7",
++      "version": "0.1.5",
+       "license": "MIT",
+       "dependencies": {
+         "zod": ">=3.25.76 <5"
+diff --git a/kernel/package.json b/kernel/package.json
+index ff450974..9d879fe5 100644
+--- a/kernel/package.json
++++ b/kernel/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "iterate-kernel",
+-  "version": "0.1.7",
++  "version": "0.1.5",
+   "private": false,
+   "description": "iterate ecosystem shared kernel: schemas, the evidence->decision transcription, the decision-log audit chain and public validators. Verification reasoning stays in the engine; this layer transcribes.",
+   "type": "module",
+@@ -26,10 +26,6 @@
+       "types": "./dist/decision-log-entry.d.ts",
+       "default": "./dist/decision-log-entry.js"
+     },
+-    "./decision-log-transcribe": {
+-      "types": "./dist/decision-log-transcribe.d.ts",
+-      "default": "./dist/decision-log-transcribe.js"
+-    },
+     "./dimension-context": {
+       "types": "./dist/dimension-context.d.ts",
+       "default": "./dist/dimension-context.js"
+diff --git a/kernel/schemas/decision-log-entry.schema.json b/kernel/schemas/decision-log-entry.schema.json
+index c01365a6..ab066b28 100644
+--- a/kernel/schemas/decision-log-entry.schema.json
++++ b/kernel/schemas/decision-log-entry.schema.json
+@@ -40,26 +40,6 @@
+     "createdAt": {
+       "type": "string",
+       "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+-    },
+-    "kind": {
+-      "type": "string",
+-      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+-      "description": "What sort of decision this line records, in the recording ecosystem's own vocabulary (iterate uses round_start / review_result / atomic_fix / …, the GlassPane fork records tool executions). Deliberately NOT an enum: the kernel does not own either vocabulary, and enumerating them would make every new producer kind a kernel release. See the module doc in src/decision-log-entry.ts."
+-    },
+-    "round": {
+-      "type": "integer",
+-      "minimum": 0,
+-      "description": "Loop position the decision belongs to, when the producer counts rounds. Optional because a one-off tool execution is not part of a round."
+-    },
+-    "dimension": {
+-      "type": "string",
+-      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+-      "maxLength": 64,
+-      "description": "The dimension this decision was serving, using the same id rule as dimension-context (DIMENSION_ID_PATTERN / DIMENSION_ID_MAX_LENGTH, imported not restated). This is what lets a recorded decision count toward 'N/M dimensions verified' from either ecosystem."
+-    },
+-    "payload": {
+-      "type": "object",
+-      "description": "Structured detail carried alongside the human-readable summary — the field the legacy 'data' object maps onto. NOTE A BOUND THE SCHEMA CANNOT STATE: the canonical-JSON form of this object is limited to PAYLOAD_MAX_CANONICAL_LENGTH (8192) characters by the TypeScript validator and the Python port, because an unbounded field in a hash-chained ledger lets a line's bytes and digest grow without limit. JSON Schema has no way to bound serialized length, so this is a documented divergence, pinned as a named case in kernel/test/decision-log-entry.test.mjs rather than silently allowed."
+     }
+   }
+ }
+diff --git a/kernel/schemas/evidence-pack.schema.json b/kernel/schemas/evidence-pack.schema.json
+index 58fc2c14..0d144a57 100644
+--- a/kernel/schemas/evidence-pack.schema.json
++++ b/kernel/schemas/evidence-pack.schema.json
+@@ -196,20 +196,15 @@
+       "properties": {
+         "role": {
+           "type": "string",
+-          "minLength": 1,
+-          "maxLength": 512,
+-          "description": "What the target is, in the accessibility tree's own vocabulary. Never empty: the engine's matcher reads an empty role as 'no constraint stated', so an empty role stops naming what the assertion targets instead of narrowing it — and the daemon refuses it."
++          "maxLength": 512
+         },
+         "title": {
+           "type": "string",
+-          "minLength": 1,
+-          "maxLength": 512,
+-          "description": "Optional display label. When present it is never empty, for the same reason as role: a report rendered from `title: \"\"` prints a missing label and reads as 'the tree had no title there'."
++          "maxLength": 512
+         },
+         "identifier": {
+           "type": "string",
+-          "maxLength": 512,
+-          "description": "Optional AXIdentifier. Deliberately has no minLength: no side rules on an empty identifier (the daemon has no guard for it), so the kernel does not invent one."
++          "maxLength": 512
+         }
+       }
+     },
+diff --git a/kernel/src/decision-log-entry.ts b/kernel/src/decision-log-entry.ts
+index b5f488c8..30ab458c 100644
+--- a/kernel/src/decision-log-entry.ts
++++ b/kernel/src/decision-log-entry.ts
+@@ -1,6 +1,4 @@
+ import { z } from "zod";
+-import { canonicalJson } from "./canonical-json.js";
+-import { DIMENSION_ID_MAX_LENGTH, DIMENSION_ID_PATTERN } from "./dimension-context.js";
+ import { ISO_MILLIS_PATTERN, OPERATION_ID_PATTERN } from "./evidence-pack.js";
+ 
+ export const DECISION_ENTRY_ID_PATTERN = /^dl_[0-9A-HJKMNP-TV-Z]{26}$/;
+@@ -10,45 +8,9 @@ export const PREV_ENTRY_HASH_PATTERN = /^([0-9a-f]{64})?$/;
+ 
+ export const SUMMARY_MAX_LENGTH = 2048;
+ 
+-/**
+- * What kind of decision an entry records — snake_case producer vocabulary, deliberately
+- * NOT an enum here.
+- *
+- * WHY IT IS NOT ENUMERATED. Each ecosystem has its own set of event kinds and each is
+- * the authority on its own list: the iterate loop records `round_start`, `review_result`,
+- * `atomic_fix`, `architectural_fix`, `revert`, `validation`, `decision`, `report` (and the
+- * plugin's history adds `round_failed`, `resume`), while the GlassPane fork records tool
+- * executions. Enumerating them in this package would make the kernel the owner of two
+- * vocabularies it does not maintain, and every new kind would need a kernel release —
+- * the same reason there is no dimension list in `dimension-context.ts`. The kernel's job
+- * is to make the field *comparable* (shape, bound, no silent free-text drift), not to
+- * decide what counts as a decision.
+- */
+-export const DECISION_KIND_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
+-
+-/**
+- * Upper bound on the canonical-JSON length of `payload`. The legacy logs this shape
+- * replaces put an unbounded `data` object on every line; an unbounded field in a
+- * hash-chained ledger is a line whose bytes — and therefore whose digest — can grow
+- * without limit, so the bound is part of the contract even though JSON Schema cannot
+- * state it (see the documented divergence in `schemas/decision-log-entry.schema.json`).
+- */
+-export const PAYLOAD_MAX_CANONICAL_LENGTH = 8192;
+-
+ export const DecisionOutcomeSchema = z.enum(["pass", "fail", "blocked", "inconclusive"]);
+ export type DecisionOutcome = z.infer<typeof DecisionOutcomeSchema>;
+ 
+-/**
+- * One line of the audit chain.
+- *
+- * `kind`, `round`, `dimension` and `payload` are all optional so the entries the GlassPane
+- * fork already wrote keep parsing and keep their recorded digests: an omitted field is
+- * absent from the canonical bytes, not `null`, so widening this shape does not retroactively
+- * break a chain. They exist because the ledgers this shape is meant to replace carry that
+- * information, and a canonical form that cannot state "which round, what kind, which
+- * dimension, against what finding" would force each ecosystem to keep its own log beside
+- * the shared one — which is the divergence this entry exists to end.
+- */
+ export const DecisionLogEntrySchema = z.strictObject({
+   entryId: z.string().regex(DECISION_ENTRY_ID_PATTERN),
+   sequence: z.number().int().min(0),
+@@ -56,17 +18,6 @@ export const DecisionLogEntrySchema = z.strictObject({
+   operationId: z.string().regex(OPERATION_ID_PATTERN).optional(),
+   summary: z.string().max(SUMMARY_MAX_LENGTH),
+   outcome: DecisionOutcomeSchema,
+-  createdAt: z.string().regex(ISO_MILLIS_PATTERN),
+-  kind: z.string().regex(DECISION_KIND_PATTERN).optional(),
+-  round: z.number().int().min(0).optional(),
+-  dimension: z.string().regex(DIMENSION_ID_PATTERN).max(DIMENSION_ID_MAX_LENGTH).optional(),
+-  payload: z
+-    .record(z.string(), z.unknown())
+-    .optional()
+-    .refine(
+-      (value) => value === undefined || canonicalJson(value).length <= PAYLOAD_MAX_CANONICAL_LENGTH,
+-      { message: `payload must stay within ${PAYLOAD_MAX_CANONICAL_LENGTH} characters of canonical JSON` }
+-    )
++  createdAt: z.string().regex(ISO_MILLIS_PATTERN)
+ });
+ export type DecisionLogEntry = z.infer<typeof DecisionLogEntrySchema>;
+-
+diff --git a/kernel/src/decision-log-transcribe.ts b/kernel/src/decision-log-transcribe.ts
+deleted file mode 100644
+index 169e7ad7..00000000
+--- a/kernel/src/decision-log-transcribe.ts
++++ /dev/null
+@@ -1,252 +0,0 @@
+-import { canonicalJson } from "./canonical-json.js";
+-import { DECISION_KIND_PATTERN, PAYLOAD_MAX_CANONICAL_LENGTH, type DecisionLogEntry, type DecisionOutcome } from "./decision-log-entry.js";
+-import { type DecisionLogDraft } from "./decision-log.js";
+-import { DIMENSION_ID_MAX_LENGTH, DIMENSION_ID_PATTERN } from "./dimension-context.js";
+-import { ISO_MILLIS_PATTERN, OPERATION_ID_PATTERN } from "./evidence-pack.js";
+-
+-/**
+- * Transcription: one ecosystem's *in use* decision record → the canonical draft this ledger
+- * stores.
+- *
+- * WHY THIS EXISTS IN THE KERNEL AND NOT IN EITHER SHELL. Both ecosystems already keep
+- * ledgers, and they are not the same shape: the iterate loop appends
+- * `{timestamp, round, type, data}` JSONL from two independent implementations (the Python
+- * harness and the TypeScript plugin), and the plugin's history carries kinds the Python
+- * validator does not accept. If each shell writes its own log and the kernel only defines
+- * the *target* shape, nothing converges — the shared contract becomes a document rather
+- * than the file on disk. Mapping rules therefore have to have exactly one owner, and the
+- * owner has to be the side both shells already depend on. The direction stays
+- * shell → kernel: this module imports nothing from either shell and receives the legacy
+- * vocabulary as data.
+- *
+- * THE RULES, stated so a second implementation can reproduce them without reading
+- * TypeScript (and pinned by `fixtures/decision-record-transcription.ok-01.json`):
+- *
+- *   1.  input is an object with exactly the keys `timestamp`, `round`, `type`, `data`;
+- *       anything else (including extra keys) is refused, not dropped.
+- *   2.  `type` becomes `kind` verbatim, and must match `DECISION_KIND_PATTERN`. No
+- *       renaming, no case folding: a kind this module would have to rewrite is a kind it
+- *       cannot compare across ecosystems.
+- *   3.  `round` must be an integer >= 0 and is copied; `data` becomes `payload` in full so
+- *       no recorded detail is lost, and it must stay inside `PAYLOAD_MAX_CANONICAL_LENGTH`.
+- *   4.  `createdAt` is `timestamp` normalized to ISO-8601 UTC milliseconds. An unparseable
+- *       timestamp is refused: a ledger entry dated "whenever" cannot be audited.
+- *   5.  `outcome` is read, never inferred from tone: `data.outcome` / `data.status` when
+- *       one of the four canonical values; else `data.passed === true` -> `pass`,
+- *       `=== false` -> `fail`; else `inconclusive`. `inconclusive` is the honest value for
+- *       "the record does not say", and it is distinguishable from a recorded verdict.
+- *   6.  `summary` is the record's own sentence (`data.summary`, `data.message`,
+- *       `data.reason`, in that order). When it carries none, the label
+- *       `<kind> (round <round>)` is used — a label, not a claim — and if the chosen text
+- *       exceeds `SUMMARY_MAX_LENGTH` the record is refused rather than truncated.
+- *   7.  `dimension` is `data.dimension` when it is a kernel dimension id, otherwise absent.
+- *       Falling back to the kind or the method name is the guessing this ledger exists to
+- *       prevent (the same rule the fork's compaction collector applies).
+- *   8.  `operationId` is `data.operationId` when it matches the `op_` id shape, else absent.
+- */
+-
+-export const DECISION_TRANSCRIBE_CODES = {
+-  record: "KERNEL_E_DECISION_RECORD",
+-  kind: "KERNEL_E_DECISION_KIND",
+-  round: "KERNEL_E_DECISION_ROUND",
+-  timestamp: "KERNEL_E_DECISION_TIMESTAMP",
+-  summary: "KERNEL_E_DECISION_SUMMARY",
+-  payload: "KERNEL_E_DECISION_PAYLOAD",
+-} as const;
+-
+-export type DecisionTranscribeCode = (typeof DECISION_TRANSCRIBE_CODES)[keyof typeof DECISION_TRANSCRIBE_CODES];
+-
+-/** Every failure carries code + message + remedy, like the rest of this package. */
+-export class KernelDecisionTranscribeError extends Error {
+-  readonly code: DecisionTranscribeCode;
+-  readonly remedy: string;
+-
+-  constructor(code: DecisionTranscribeCode, message: string, remedy: string) {
+-    super(`${code}: ${message}`);
+-    this.name = "KernelDecisionTranscribeError";
+-    this.code = code;
+-    this.remedy = remedy;
+-  }
+-}
+-
+-const RECORD_KEYS = ["timestamp", "round", "type", "data"] as const;
+-const OUTCOMES: readonly DecisionOutcome[] = ["pass", "fail", "blocked", "inconclusive"];
+-const SUMMARY_FIELDS = ["summary", "message", "reason"] as const;
+-
+-/**
+- * The only timestamp spelling accepted: ISO-8601 date-time with an explicit zone.
+- *
+- * WHY A PATTERN AND NOT JUST `Date.parse`. `Date.parse("11/10/2026 02:28")` succeeds in V8 by
+- * guessing a US-style M/D/Y, while Python's `fromisoformat` refuses the same string — so a
+- * transcriber that leaned on the host parser would produce two different ledgers from one
+- * record, and a ledger whose dates depend on which runtime converted it is not evidence.
+- */
+-const ISO_8601_WITH_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+-
+-function refuse(code: DecisionTranscribeCode, message: string, remedy: string): never {
+-  throw new KernelDecisionTranscribeError(code, message, remedy);
+-}
+-
+-function isOutcome(value: unknown): value is DecisionOutcome {
+-  return typeof value === "string" && (OUTCOMES as readonly string[]).includes(value);
+-}
+-
+-/** Rule 4: normalize any ISO-8601-looking timestamp the legacy logs contain to UTC millis. */
+-function toIsoMillis(raw: unknown): string {
+-  if (typeof raw !== "string" || raw.length === 0) {
+-    refuse(
+-      DECISION_TRANSCRIBE_CODES.timestamp,
+-      "the record's `timestamp` is not a non-empty string",
+-      "the producer must stamp the record itself; transcription will not substitute the current time, because that would date a decision to when someone converted the file"
+-    );
+-  }
+-  if (!ISO_8601_WITH_ZONE.test(raw)) {
+-    refuse(
+-      DECISION_TRANSCRIBE_CODES.timestamp,
+-      `\`${raw}\` is not ISO-8601 with an explicit zone (Z or ±HH:MM)`,
+-      "emit the offset the producer actually has; a spelling the host parser has to guess at (11/10/2026, a bare date, local time without an offset) parses differently in each runtime, and a ledger dated by guesswork cannot be audited"
+-    );
+-  }
+-  const ms = Date.parse(raw);
+-  if (!Number.isFinite(ms)) {
+-    refuse(
+-      DECISION_TRANSCRIBE_CODES.timestamp,
+-      `\`${raw}\` is not a real instant`,
+-      "check the producer's clock formatting: an ISO-shaped string that is not a valid date (month 13, day 32) is a bug worth stopping the migration for"
+-    );
+-  }
+-  const iso = new Date(ms).toISOString();
+-  if (!ISO_MILLIS_PATTERN.test(iso)) {
+-    refuse(
+-      DECISION_TRANSCRIBE_CODES.timestamp,
+-      `\`${raw}\` normalized to \`${iso}\`, which is not ISO-8601 millisecond UTC`,
+-      "the ledger stores second-precision-free UTC; check whether the producer emitted a year outside the representable range"
+-    );
+-  }
+-  return iso;
+-}
+-
+-function readOutcome(data: Record<string, unknown>): DecisionOutcome {
+-  if (isOutcome(data.outcome)) return data.outcome;
+-  if (isOutcome(data.status)) return data.status;
+-  if (data.passed === true) return "pass";
+-  if (data.passed === false) return "fail";
+-  return "inconclusive";
+-}
+-
+-function readSummary(data: Record<string, unknown>, kind: string, round: number | undefined): string {
+-  for (const field of SUMMARY_FIELDS) {
+-    const value = data[field];
+-    if (typeof value === "string" && value.trim().length > 0) return value;
+-  }
+-  const label = round === undefined ? kind : `${kind} (round ${round})`;
+-  return label;
+-}
+-
+-/**
+- * Transcribe one legacy record into a ledger draft.
+- *
+- * `entryId` is supplied by the caller because it is ledger-owned: the ULID's random tail
+- * cannot be derived from the record, and a transcription function that minted ids would not
+- * be reproducible — which is the whole requirement for the Python and TypeScript sides to be
+- * compared against the same fixture.
+- */
+-export function decisionLogDraftFromRecord(record: unknown, entryId: string): DecisionLogDraft {
+-  if (record === null || typeof record !== "object" || Array.isArray(record)) {
+-    refuse(DECISION_TRANSCRIBE_CODES.record, "the record is not an object", "pass the decoded JSONL line as an object");
+-  }
+-  const input = record as Record<string, unknown>;
+-  const keys = Object.keys(input);
+-  for (const key of keys) {
+-    if (!(RECORD_KEYS as readonly string[]).includes(key)) {
+-      refuse(
+-        DECISION_TRANSCRIBE_CODES.record,
+-        `unrecognised key \`${key}\` on the record`,
+-        "a field this module does not know would be silently dropped, and the point of the ledger is that nothing about a decision is dropped — add it to the record's own payload instead"
+-      );
+-    }
+-  }
+-
+-  const type = input.type;
+-  if (typeof type !== "string" || !DECISION_KIND_PATTERN.test(type)) {
+-    refuse(
+-      DECISION_TRANSCRIBE_CODES.kind,
+-      `\`type\` must match the snake_case kind pattern, got \`${String(type)}\``,
+-      "the kind is how a reader from the other ecosystem recognizes what happened; a kind that needs rewriting to be comparable is not comparable"
+-    );
+-  }
+-
+-  let round: number | undefined;
+-  if (input.round !== undefined) {
+-    if (typeof input.round !== "number" || !Number.isInteger(input.round) || input.round < 0) {
+-      refuse(
+-        DECISION_TRANSCRIBE_CODES.round,
+-        `\`round\` must be an integer >= 0, got \`${String(input.round)}\``,
+-        "fix the producer's round counter; transcription will not clamp or renumber, because the round is how a reader locates the decision in the run"
+-      );
+-    }
+-    round = input.round;
+-  }
+-
+-  const data = input.data;
+-  if (data !== undefined && (data === null || typeof data !== "object" || Array.isArray(data))) {
+-    refuse(DECISION_TRANSCRIBE_CODES.record, "`data` must be an object when present", "pass the decoded payload object, or omit the key");
+-  }
+-  const payload = (data ?? {}) as Record<string, unknown>;
+-  const payloadCanonical = canonicalJson(payload);
+-  if (payloadCanonical.length > PAYLOAD_MAX_CANONICAL_LENGTH) {
+-    refuse(
+-      DECISION_TRANSCRIBE_CODES.payload,
+-      `\`data\` is ${payloadCanonical.length} characters of canonical JSON, over the ${PAYLOAD_MAX_CANONICAL_LENGTH} bound`,
+-      "keep the evidence where it belongs (an evidence pack) and record the decision that referenced it; a ledger line that carries a whole report cannot be hashed at a sane size"
+-    );
+-  }
+-
+-  const summary = readSummary(payload, type, round);
+-  if (summary.length > 2048) {
+-    refuse(
+-      DECISION_TRANSCRIBE_CODES.summary,
+-      `the record's own sentence is ${summary.length} characters, over SUMMARY_MAX_LENGTH`,
+-      "shorten what the producer writes as `summary`; transcription will not truncate a decision to fit a line"
+-    );
+-  }
+-
+-  const dimension = payload.dimension;
+-  const operationId = payload.operationId;
+-  // Conditional spreads rather than assignments: `DecisionLogDraft` is readonly, and an
+-  // optional field must be *absent* from the object — not present as undefined — because the
+-  // canonical bytes this becomes are what the next entry's hash covers.
+-  return {
+-    entryId,
+-    summary,
+-    outcome: readOutcome(payload),
+-    createdAt: toIsoMillis(input.timestamp),
+-    kind: type,
+-    payload,
+-    ...(round !== undefined ? { round } : {}),
+-    ...(typeof dimension === "string" && DIMENSION_ID_PATTERN.test(dimension) && dimension.length <= DIMENSION_ID_MAX_LENGTH
+-      ? { dimension }
+-      : {}),
+-    ...(typeof operationId === "string" && OPERATION_ID_PATTERN.test(operationId) ? { operationId } : {})
+-  };
+-}
+-
+-
+-/**
+- * Whether an on-disk JSONL line is a canonical entry or a legacy record — the check that lets
+- * a reader migrate a log that has both in it instead of reporting history as corrupt.
+- *
+- * A canonical entry is refused by the strict entry schema only when it is genuinely broken,
+- * so the classification is by parse success, never by guessing at field names.
+- */
+-export function isLegacyDecisionRecord(line: unknown): boolean {
+-  if (line === null || typeof line !== "object" || Array.isArray(line)) return false;
+-  const keys = Object.keys(line as Record<string, unknown>);
+-  if (keys.length === 0) return false;
+-  if (!keys.includes("type")) return false;
+-  return keys.every((key) => (RECORD_KEYS as readonly string[]).includes(key));
+-}
+-
+-
+-/** Re-exported so a consumer can verify a migrated chain without importing two modules. */
+-export type TranscribedDecisionLogEntry = DecisionLogEntry;
+diff --git a/kernel/src/decision-log.ts b/kernel/src/decision-log.ts
+index cf65f0d3..fdefa435 100644
+--- a/kernel/src/decision-log.ts
++++ b/kernel/src/decision-log.ts
+@@ -75,10 +75,6 @@ export interface DecisionLogDraft {
+   readonly outcome: DecisionOutcome;
+   readonly createdAt: string;
+   readonly operationId?: string;
+-  readonly kind?: string;
+-  readonly round?: number;
+-  readonly dimension?: string;
+-  readonly payload?: Record<string, unknown>;
+ }
+ 
+ /**
+@@ -308,14 +304,6 @@ export function buildDecisionLogEntry(
+     createdAt: checked.data.createdAt,
+   };
+   if (checked.data.operationId !== undefined) candidate.operationId = checked.data.operationId;
+-  // Each optional field is *absent* rather than null when the producer has nothing to say.
+-  // `canonicalJson` is what gets hashed, so a `null` written here would change the bytes of
+-  // every new entry — and a chain whose digests depend on how a writer spells "unset" is not
+-  // recomputable by the Swift engine or by `sha256sum` on the line.
+-  if (checked.data.kind !== undefined) candidate.kind = checked.data.kind;
+-  if (checked.data.round !== undefined) candidate.round = checked.data.round;
+-  if (checked.data.dimension !== undefined) candidate.dimension = checked.data.dimension;
+-  if (checked.data.payload !== undefined) candidate.payload = checked.data.payload;
+   const parsed = DecisionLogEntrySchema.safeParse(candidate);
+   if (!parsed.success) {
+     const detail = parsed.error.issues
+diff --git a/kernel/src/evidence-pack.ts b/kernel/src/evidence-pack.ts
+index 1ad0286d..605f6cdf 100644
+--- a/kernel/src/evidence-pack.ts
++++ b/kernel/src/evidence-pack.ts
+@@ -29,24 +29,9 @@ export type AttributionLevel = z.infer<typeof AttributionLevelSchema>;
+ export const CircuitBreakerLevelSchema = z.number().int().min(0).max(3);
+ export type CircuitBreakerLevel = z.infer<typeof CircuitBreakerLevelSchema>;
+ 
+-/**
+- * The selector, and why `role`/`title` carry a `.min(1)`.
+- *
+- * The engine's AX matcher treats an empty string as "no constraint stated", so an empty `role`
+- * is not a narrower selector — it is a selector that silently stops naming what it targets, and
+- * a `last_evidence` report rendered from it prints a missing label. The daemon refuses it. A
+- * published contract that accepted `""` would promise the agent one rule while the side that
+- * actually acts on the selector enforced another; the GlassPane shell caught exactly this drift,
+- * which is why the bound is stated in both bindings (here and `schemas/evidence-pack.schema.json`)
+- * rather than left to a consumer's stricter local copy.
+- *
+- * `identifier` deliberately has no minimum: no side rules on an empty one (the daemon has no
+- * guard for it, and "nothing in the tree carries an empty AXIdentifier" is not readable from the
+- * engine), so the kernel does not invent a verdict for it either.
+- */
+ export const SelectorSchema = z.strictObject({
+-  role: z.string().min(1).max(SELECTOR_MAX_LENGTH),
+-  title: z.string().min(1).max(SELECTOR_MAX_LENGTH).optional(),
++  role: z.string().max(SELECTOR_MAX_LENGTH),
++  title: z.string().max(SELECTOR_MAX_LENGTH).optional(),
+   identifier: z.string().max(SELECTOR_MAX_LENGTH).optional(),
+ });
+ export type Selector = z.infer<typeof SelectorSchema>;
+diff --git a/kernel/src/index.ts b/kernel/src/index.ts
+index ba476e3a..010f93e8 100644
+--- a/kernel/src/index.ts
++++ b/kernel/src/index.ts
+@@ -85,8 +85,6 @@ export {
+ 
+ export {
+   DECISION_ENTRY_ID_PATTERN,
+-  DECISION_KIND_PATTERN,
+-  PAYLOAD_MAX_CANONICAL_LENGTH,
+   PREV_ENTRY_HASH_PATTERN,
+   SUMMARY_MAX_LENGTH,
+   DecisionOutcomeSchema,
+@@ -95,13 +93,6 @@ export {
+   type DecisionLogEntry
+ } from "./decision-log-entry.js";
+ 
+-export {
+-  DECISION_TRANSCRIBE_CODES,
+-  KernelDecisionTranscribeError,
+-  decisionLogDraftFromRecord,
+-  isLegacyDecisionRecord
+-} from "./decision-log-transcribe.js";
+-
+ export {
+   RECIPE_SCHEMA_VERSION,
+   RECIPE_NAME_MAX_LENGTH,
+diff --git a/kernel/test/decision-log-entry.test.mjs b/kernel/test/decision-log-entry.test.mjs
+index 7da06e43..781218b6 100644
+--- a/kernel/test/decision-log-entry.test.mjs
++++ b/kernel/test/decision-log-entry.test.mjs
+@@ -7,7 +7,7 @@ import {
+   KernelSchemaError,
+   parseDecisionLogEntry
+ } from "../dist/index.js";
+-import { canonical, readFixture } from "./helpers.mjs";
++import { readFixture } from "./helpers.mjs";
+ 
+ const ajv = new Ajv2020({ allErrors: true });
+ const validate = ajv.compile(DECISION_LOG_ENTRY_JSON_SCHEMA);
+@@ -93,72 +93,3 @@ test("negative: summary exceeding 2048 chars is rejected on both sides", () => {
+   broken.summary = "s".repeat(2049);
+   assertBothSidesReject(broken, "summary 2049 chars");
+ });
+-
+-// ── The producer-vocabulary fields (kind / round / dimension / payload) ─────────
+-//
+-// These exist so the ledgers both ecosystems already run can BE this shape instead of
+-// sitting beside it. Two properties matter and neither is obvious from the type: the new
+-// fields must be absent-not-null when unset (or every chain written before them would
+-// re-hash differently), and the payload bound is enforced by the validators, not the
+-// schema — so it has to be pinned as a named divergence rather than quietly assumed.
+-
+-const extended = readFixture("decision-log-entry.ok-02.json");
+-
+-test("entry carrying kind/round/dimension/payload passes both sides", () => {
+-  assertBothSidesAccept(extended, "ok-02");
+-});
+-
+-test("omitting the new fields leaves the canonical bytes untouched (old chains still verify)", () => {
+-  const asStored = canonical(base);
+-  const withNulls = structuredClone(base);
+-  assert.equal(asStored.includes("\"kind\""), false, "absent is not null");
+-  assert.equal(asStored.includes("null"), false, "no null placeholders in the stored form");
+-  // An entry that declares the fields as null must NOT validate: a producer cannot spell
+-  // "unset" as null, because that would change what the ledger's hashes cover.
+-  for (const field of ["kind", "round", "dimension", "payload"]) {
+-    const nulled = structuredClone(base);
+-    nulled[field] = null;
+-    assertBothSidesReject(nulled, `${field}=null`);
+-  }
+-});
+-
+-test("negative: kind outside the snake_case vocabulary is rejected on both sides", () => {
+-  const broken = structuredClone(extended);
+-  broken.kind = "Review Result";
+-  assertBothSidesReject(broken, "kind with a space and capitals");
+-  const tooLong = structuredClone(extended);
+-  tooLong.kind = "k".repeat(33);
+-  assertBothSidesReject(tooLong, "kind 33 chars (max 32)");
+-});
+-
+-test("negative: round and dimension keep their own bounds", () => {
+-  const negRound = structuredClone(extended);
+-  negRound.round = -1;
+-  assertBothSidesReject(negRound, "round=-1");
+-  const upperDim = structuredClone(extended);
+-  upperDim.dimension = "UI_Consistency";
+-  assertBothSidesReject(upperDim, "dimension not a kernel dimension id");
+-  const longDim = structuredClone(extended);
+-  longDim.dimension = "d".repeat(65);
+-  assertBothSidesReject(longDim, "dimension 65 chars");
+-});
+-
+-test("documented divergence: the payload length bound is validator-only, JSON Schema cannot state it", () => {
+-  const oversized = structuredClone(extended);
+-  oversized.payload = { blob: "x".repeat(9000) };
+-  // The serialized-length bound has no JSON Schema equivalent...
+-  assert.equal(validate(oversized), true, "ajv has no way to bound canonical-JSON length");
+-  // ...so the TypeScript side must refuse it. If this stops throwing, the bound is fiction
+-  // and the ledger is back to an unbounded line whose digest can grow without limit.
+-  assert.throws(() => parseDecisionLogEntry(oversized), KernelSchemaError);
+-});
+-
+-test("payload contents are structured, not stringified, and stay inside the entry hash", () => {
+-  const parsed = parseDecisionLogEntry(extended);
+-  assert.equal(typeof parsed.payload, "object");
+-  assert.equal(parsed.payload.blocking, 1);
+-  assert.equal(parsed.payload.findings.length, 2);
+-  // Re-serializing must reproduce the fixture's canonical form byte for byte.
+-  assert.equal(canonical(parsed), canonical(extended));
+-});
+-
+diff --git a/kernel/test/decision-log-transcribe.test.mjs b/kernel/test/decision-log-transcribe.test.mjs
+deleted file mode 100644
+index fce38c46..00000000
+--- a/kernel/test/decision-log-transcribe.test.mjs
++++ /dev/null
+@@ -1,111 +0,0 @@
+-import assert from "node:assert/strict";
+-import { test } from "node:test";
+-import {
+-  DecisionLogDraftSchema,
+-  DECISION_TRANSCRIBE_CODES,
+-  KernelDecisionTranscribeError,
+-  canonicalJson,
+-  decisionLogDraftFromRecord,
+-  isLegacyDecisionRecord,
+-  parseDecisionLogEntry
+-} from "../dist/index.js";
+-import { readFixture } from "./helpers.mjs";
+-
+-/**
+- * The transcription rules are the contract scenario 3 turns on: the iterate ledgers already
+- * on disk (`{timestamp, round, type, data}` JSONL, written independently in Python and
+- * TypeScript) have to become THIS shape, or the two ecosystems keep two logs and the shared
+- * contract is a document. So the cases come from `fixtures/decision-record-transcription.ok-01.json`
+- * — the same file the Python port is coded from — and this suite asserts the TypeScript side
+- * against it rather than against itself.
+- */
+-
+-const corpus = readFixture("decision-record-transcription.ok-01.json");
+-
+-function expand(caseItem) {
+-  const record = structuredClone(caseItem.record);
+-  if (typeof caseItem.blobRepeat === "number") {
+-    record.data[caseItem.blobKey ?? "blob"] = "x".repeat(caseItem.blobRepeat);
+-  }
+-  if (typeof caseItem.summaryRepeat === "number") {
+-    record.data.summary = "s".repeat(caseItem.summaryRepeat);
+-  }
+-  return record;
+-}
+-
+-/** Absent in the expectation means ABSENT in the result, not null: the canonical bytes the
+- *  chain hashes are sensitive to the difference, and a `null` here would re-hash history. */
+-function assertExactDraft(actual, expected, label) {
+-  for (const [field, value] of Object.entries(expected)) {
+-    assert.deepEqual(actual[field], value, `${label}: ${field}`);
+-  }
+-  for (const field of ["entryId", "summary", "outcome", "createdAt", "kind", "round", "dimension", "operationId", "payload"]) {
+-    if (!(field in expected)) {
+-      assert.equal(field in actual, false, `${label}: ${field} must be absent, not null/undefined-valued`);
+-      assert.equal(actual[field], undefined, `${label}: ${field} present as undefined-valued`);
+-    }
+-  }
+-}
+-
+-function captureError(run) {
+-  try {
+-    run();
+-  } catch (error) {
+-    return error;
+-  }
+-  return undefined;
+-}
+-
+-for (const caseItem of corpus.cases) {
+-  if (caseItem.expectError !== undefined) {
+-    test(`refuses ${caseItem.id} with ${caseItem.expectError}`, () => {
+-      const err = captureError(() => decisionLogDraftFromRecord(expand(caseItem), caseItem.entryId));
+-      assert.ok(err instanceof KernelDecisionTranscribeError, `${caseItem.id}: expected a KernelDecisionTranscribeError, got ${err}`);
+-      assert.equal(err.code, caseItem.expectError, `wrong code for ${caseItem.id}`);
+-      assert.equal(typeof err.remedy, "string");
+-      assert.ok(err.remedy.length > 0, `${caseItem.id}: a refusal without a remedy is not actionable`);
+-    });
+-    continue;
+-  }
+-
+-  test(`transcribes ${caseItem.id}`, () => {
+-    const draft = decisionLogDraftFromRecord(expand(caseItem), caseItem.entryId);
+-    assertExactDraft(draft, caseItem.expect, caseItem.id);
+-    // Closure check: the whole point is that the transcribed record can be appended. A draft
+-    // that the ledger's own schema refuses means the convergence is decorative.
+-    assert.doesNotThrow(() => DecisionLogDraftSchema.parse(draft), `${caseItem.id}: draft not accepted by the ledger`);
+-  });
+-}
+-
+-test("a transcribed record reaches the ledger with its vocabulary intact", () => {
+-  const full = corpus.cases.find((item) => item.id === "review-result-full");
+-  const draft = decisionLogDraftFromRecord(expand(full), full.entryId);
+-  const entry = { ...draft, sequence: 0, prevEntryHash: "" };
+-  const parsed = parseDecisionLogEntry(entry);
+-  assert.equal(parsed.kind, "review_result");
+-  assert.equal(parsed.round, 3);
+-  assert.equal(parsed.dimension, "ui-consistency");
+-  assert.equal(parsed.payload.findings.length, 2);
+-  // Nothing about the record is dropped on the way in, and the payload survives structured.
+-  assert.equal(canonicalJson(parsed.payload), canonicalJson(full.record.data));
+-});
+-
+-test("isLegacyDecisionRecord classifies by shape, so a migrated log can mix formats", () => {
+-  assert.equal(isLegacyDecisionRecord({ timestamp: "x", round: 1, type: "decision", data: {} }), true);
+-  assert.equal(isLegacyDecisionRecord({ timestamp: "x", type: "decision" }), true);
+-  assert.equal(isLegacyDecisionRecord({ entryId: "dl_0", sequence: 0, prevEntryHash: "", summary: "s", outcome: "pass", createdAt: "x" }), false);
+-  assert.equal(isLegacyDecisionRecord({ timestamp: "x", type: "decision", extra: 1 }), false, "unknown key is not a legacy record either");
+-  assert.equal(isLegacyDecisionRecord(null), false);
+-  assert.equal(isLegacyDecisionRecord("{}"), false);
+-});
+-
+-test("every documented refusal has a named code", () => {
+-  const used = corpus.cases.map((item) => item.expectError).filter((code) => code !== undefined);
+-  for (const code of used) {
+-    assert.ok(Object.values(DECISION_TRANSCRIBE_CODES).includes(code), `${code} is not a code this module emits`);
+-  }
+-  // The bound cases must refuse with codes, not crash: a blob and an over-long sentence are
+-  // both ordinary producer mistakes, and a stack trace gives the caller nothing to act on.
+-  assert.ok(used.includes(DECISION_TRANSCRIBE_CODES.payload));
+-  assert.ok(used.includes(DECISION_TRANSCRIBE_CODES.summary));
+-});
+diff --git a/kernel/test/decision-log.test.mjs b/kernel/test/decision-log.test.mjs
+index 27e194c3..29b6d3d7 100644
+--- a/kernel/test/decision-log.test.mjs
++++ b/kernel/test/decision-log.test.mjs
+@@ -8,7 +8,6 @@ import { after, test } from "node:test";
+ import Ajv2020 from "ajv/dist/2020.js";
+ 
+ import {
+-  DECISION_LOG_CODES,
+   DECISION_LOG_ENTRY_JSON_SCHEMA,
+   KernelDecisionLogError,
+   appendDecisionLogEntry,
+@@ -297,87 +296,3 @@ test("canonical bytes do not depend on key insertion order", () => {
+   assert.equal(canonicalJson(scrambled), serializeDecisionLogEntry(appended.entry));
+   assert.equal(decisionLogEntryHash(scrambled), appended.hash, "hash is over the canonical form, not the object literal");
+ });
+-
+-// ── The producer-vocabulary fields, in the chain itself ───────────────────────
+-//
+-// Scenario 3 only converges if an iterate record and a fork tool-execution can sit in the SAME
+-// ledger. Two properties are load-bearing and neither is visible in the type: the extended
+-// fields must participate in the hash (or a writer could swap a kind without breaking the
+-// chain), and an entry that does not use them must store no nulls (or widening the shape would
+-// re-hash every chain that predates it).
+-
+-test("a fork entry and a transcribed iterate entry share one verifiable chain", () => {
+-  const path = ledgerPath();
+-  const forkEntry = appendDecisionLogEntry(path, draft());
+-  const iterateEntry = appendDecisionLogEntry(
+-    path,
+-    draft({
+-      summary: "round 3 review: 2 findings, 1 blocking, across 2 dimensions",
+-      outcome: "fail",
+-      kind: "review_result",
+-      round: 3,
+-      dimension: "ui-consistency",
+-      payload: { blocking: 1, findings: [{ severity: "blocking" }] }
+-    })
+-  );
+-  assert.equal(iterateEntry.line, 2);
+-
+-  const verified = readDecisionLog(path);
+-  assert.equal(verified.ok, true, verified.reason);
+-  assert.equal(verified.entries.length, 2);
+-  assert.equal(verified.entries[1].kind, "review_result");
+-  assert.equal(verified.entries[1].round, 3);
+-  assert.equal(verified.entries[1].dimension, "ui-consistency");
+-  assert.deepEqual(verified.entries[1].payload, { blocking: 1, findings: [{ severity: "blocking" }] });
+-  assert.equal(verified.entries[1].prevEntryHash, forkEntry.hash, "the extended entry still links to the plain one");
+-
+-  // Independent digest: the stored bytes, hashed by openssl, must equal what the chain claims.
+-  const line2 = readFileSync(path, "utf8").split("\n")[1];
+-  assert.equal(opensslSha256(Buffer.from(line2, "utf8")), iterateEntry.hash);
+-});
+-
+-test("an entry that uses none of the new fields stores no nulls and keeps its old bytes", () => {
+-  const path = ledgerPath();
+-  const appended = appendDecisionLogEntry(path, draft());
+-  const line = readFileSync(path, "utf8").trim();
+-  for (const field of ["kind", "round", "dimension", "payload"]) {
+-    assert.equal(line.includes(`"${field}"`), false, `${field} must be absent from the stored form`);
+-  }
+-  assert.equal(line.includes("null"), false, "absent is spelled by omission, never by null");
+-});
+-
+-test("buildDecisionLogEntry carries every optional field into the entry", () => {
+-  const built = buildDecisionLogEntry(
+-    draft({ kind: "validation", round: 0, dimension: "api-contract", payload: { command: "pytest -q" } }),
+-    { sequence: 0, prevEntryHash: "" }
+-  );
+-  assert.equal(built.kind, "validation");
+-  assert.equal(built.round, 0, "round 0 is a real round and must not be treated as absent");
+-  assert.equal(built.dimension, "api-contract");
+-  assert.deepEqual(built.payload, { command: "pytest -q" });
+-});
+-
+-test("a payload over the canonical bound refuses the draft and writes nothing", () => {
+-  const path = ledgerPath();
+-  const oversized = draft({ kind: "report", payload: { blob: "x".repeat(9000) } });
+-  assert.throws(
+-    () => appendDecisionLogEntry(path, oversized),
+-    (error) => {
+-      assert.ok(error instanceof KernelDecisionLogError, `got ${error}`);
+-      assert.equal(error.code, DECISION_LOG_CODES.draft);
+-      assert.match(error.message, /payload/);
+-      return true;
+-    }
+-  );
+-  assert.equal(statExists(path), false, "a refused draft must not leave a torn line on disk");
+-});
+-
+-function statExists(path) {
+-  try {
+-    statSync(path);
+-    return true;
+-  } catch {
+-    return false;
+-  }
+-}
+-
+diff --git a/kernel/test/evidence-pack.test.mjs b/kernel/test/evidence-pack.test.mjs
+index 356f2969..48e4781a 100644
+--- a/kernel/test/evidence-pack.test.mjs
++++ b/kernel/test/evidence-pack.test.mjs
+@@ -145,36 +145,6 @@ test("negative: selector field exceeding max length is rejected on both sides",
+   assertBothSidesReject(broken, "selector title 513 chars");
+ });
+ 
+-// ── The emptiness rule (the drift the GlassPane shell caught in the published package) ──
+-//
+-// This exists because the shipped contract once accepted `role: ""` while the daemon refused it:
+-// an empty role is not a narrower selector, it is one that stopped naming its target, and a
+-// report rendered from it prints a missing label. The point of these cases is that the schema and
+-// the zod must move TOGETHER — a fix applied to one binding is the same bug with a new layout.
+-
+-for (const field of ["role", "title"]) {
+-  test(`negative: selector.${field} empty string is refused on both sides`, () => {
+-    const broken = structuredClone(base);
+-    broken.signals.act.selector[field] = "";
+-    assertBothSidesReject(broken, `selector.${field}=""`);
+-  });
+-}
+-
+-test("selector.identifier stays unruled: empty is accepted by both sides", () => {
+-  const probe = structuredClone(base);
+-  probe.signals.act.selector.identifier = "";
+-  // Not a loophole — a statement that no side rules on this field. If the daemon ever gains a
+-  // guard here, this case must flip in the same change, not silently keep accepting "".
+-  assertBothSidesAccept(probe, 'selector.identifier=""');
+-});
+-
+-test("the published schema states the same minimum the zod enforces", () => {
+-  const selector = EVIDENCE_PACK_JSON_SCHEMA.$defs.selector.properties;
+-  assert.equal(selector.role.minLength, 1, "schema lost role's minLength — the zod alone is not a contract");
+-  assert.equal(selector.title.minLength, 1, "schema lost title's minLength");
+-  assert.equal(selector.identifier.minLength, undefined, "identifier must stay unruled on both sides");
+-});
+-
+ test("KernelSchemaError carries stable code and located issues", () => {
+   const broken = structuredClone(base);
+   broken.attribution.level = "medium";

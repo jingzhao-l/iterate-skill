@@ -1,0 +1,2827 @@
+diff --git a/harness/iterate-plugin/dist/index.js b/harness/iterate-plugin/dist/index.js
+index 45ca1e11..f8b396e1 100644
+--- a/harness/iterate-plugin/dist/index.js
++++ b/harness/iterate-plugin/dist/index.js
+@@ -2,19 +2,21 @@
+  * iterate-plugin — dsh plugin for the iterate autonomous closed-loop workflow
+  *
+  * Architecture:
+- * - The plugin registers 19 tools (14 original + 3 v3.0 quality command center
+- *   tools + 1 v3.9 report export + 1 v3.12 pre-run preflight)
++ * - The plugin registers 20 tools (14 original + 3 v3.0 quality command center
++ *   tools + 1 v3.9 report export + 1 v3.12 pre-run preflight + 1 v3.23 trend)
+  *   Original: config, validate, decision-log, context, review, triage, fix, diff,
+  *   rollback, checkpoint, status, history, prune, transcript
+  *   v3.0: experience, quality_gate, defense_events
+  *   v3.9: report
+  *   v3.12: preflight
++ *   v3.23: trend
+  * - The plugin injects a system prompt section teaching the iterate workflow pattern
+  * - The model (prompted by the skill) writes a workflow script using dsh's `workflow` tool
+  * - The workflow script uses `agent()` / `parallel()` / `phase()` / `log()` to orchestrate
+- * - Subagents use the 19 tools to do real work (read config, run validation, log decisions,
++ * - Subagents use the 20 tools to do real work (read config, run validation, log decisions,
+  *   review, triage, apply/rollback/fixing, checkpoint, status, history, prune, transcript,
+- *   query experience bank, check quality gates, query defense events, export a report)
++ *   query experience bank, check quality gates, query defense events, export a report,
++ *   compare cross-session quality trends)
+  * - A `tools/pre-execute` hook gates destructive iterate calls behind human approval
+  *   (F8 observatory approval policy: ask / deny / allow).
+  *
+@@ -26,7 +28,7 @@
+  *
+  * Key files:
+  * - src/index.ts      — Plugin entry: register tools + inject skill prompt
+- * - src/tools/        — 19 tool implementations (14 original + 3 v3.0 + 1 v3.9 + 1 v3.12)
++ * - src/tools/        — 20 tool implementations (14 original + 3 v3.0 + 1 v3.9 + 1 v3.12 + 1 v3.23)
+  * - src/config-loader.ts — YAML config loading
+  * - src/types.ts     — Shared types
+  */
+@@ -46,6 +48,7 @@ import { registerQualityGateTool } from "./tools/quality-gate.js";
+ import { registerDefenseEventsTool } from "./tools/defense-events.js";
+ import { registerReportTool } from "./tools/report.js";
+ import { registerPreflightTool } from "./tools/preflight.js";
++import { registerTrendTool } from "./tools/trend.js";
+ import { registerSessionHooks } from "./session-hooks.js";
+ import { registerLiveCapture } from "./live.js";
+ import { installWorkingDirectoryContext } from "./working-directory.js";
+@@ -68,9 +71,9 @@ export function apply(ctx) {
+     installWorkingDirectoryContext(ctx);
+     registerSessionHooks(ctx);
+     registerLiveCapture(ctx);
+-    // 1. Register the 19 tools (14 original + 3 v3.0 + report + preflight). Each
+-    //    registration is isolated: one failing tool must not take down the other
+-    //    18, the gate above, or the prompt below (a partial plugin that still
++    // 1. Register the 20 tools (14 original + 3 v3.0 + report + preflight + trend).
++    //    Each registration is isolated: one failing tool must not take down the
++    //    other 19, the gate above, or the prompt below (a partial plugin that still
+     //    gates and teaches the workflow beats an aborted `apply`). Failures are
+     //    logged, never swallowed silently.
+     const toolRegistrations = [
+@@ -96,6 +99,8 @@ export function apply(ctx) {
+         ['iterate_report', () => registerReportTool(ctx)],
+         // v3.12: pre-run readiness check (validation/git/stale-gate/interrupted)
+         ['iterate_preflight', () => registerPreflightTool(ctx)],
++        // v3.23: cross-session quality trend archive + F12 observatory panel
++        ['iterate_trend', () => registerTrendTool(ctx)],
+     ];
+     for (const [toolName, register] of toolRegistrations) {
+         try {
+diff --git a/harness/iterate-plugin/dist/paths.js b/harness/iterate-plugin/dist/paths.js
+index 3c4c17a0..4b2b6a6a 100644
+--- a/harness/iterate-plugin/dist/paths.js
++++ b/harness/iterate-plugin/dist/paths.js
+@@ -34,3 +34,19 @@ export function checkpointPath(projectRoot) {
+ export function transcriptPath(projectRoot) {
+     return join(iterateDir(projectRoot), 'transcript.json');
+ }
++/**
++ * Cross-session quality trend archive (JSON). Unlike `transcript.json` — which
++ * is overwritten by every capture — this file keeps one point per dsh session
++ * so regressions across sessions stay visible.
++ */
++export function trendArchivePath(projectRoot) {
++    return join(iterateDir(projectRoot), 'runs.json');
++}
++/**
++ * Backup written when the trend archive cannot be parsed. Keeping the raw bytes
++ * (instead of silently replacing them) lets a user recover hand-edited history.
++ */
++export function trendArchiveBackupPath(projectRoot, timestamp) {
++    const safe = timestamp.replace(/[:.]/g, '-');
++    return join(iterateDir(projectRoot), `runs.corrupt-${safe}.json`);
++}
+diff --git a/harness/iterate-plugin/dist/skill-prompt.js b/harness/iterate-plugin/dist/skill-prompt.js
+index 5acf8a52..1fc80b7e 100644
+--- a/harness/iterate-plugin/dist/skill-prompt.js
++++ b/harness/iterate-plugin/dist/skill-prompt.js
+@@ -14,7 +14,7 @@ You have the iterate plugin installed, which registers these tools:
+ - \`iterate_decision_log\` — append to the decision log, or read entries back for review
+ - \`iterate_context\` — read SKILL.md / ITERATE.md project context; also relays user-attached image metadata (e.g. UI screenshots, error dialogs) so reviewers can treat them as visual evidence
+ - \`iterate_review\` — deterministic review engine: \`plan\` builds the review plan (for \`review.scope: changed-only\`, it resolves the git-diff file set against \`git.target_branch\` and auto-falls back to \`full\` when nothing changed); \`aggregate\` dedupes/merges findings, validates every finding against the findings schema when \`reviewer.output_schema_validation\` is on (dropping invalid entries and reporting them via \`schemaValidation\`), and computes convergence; \`meta-review\` audits a built report for internal consistency (counts, buckets, sorting, convergence math) and returns a final report with an \`approved\` / \`needs_revision\` verdict. Purely computational.
+-- \`iterate_triage\` — manage "known_intentional" entries in the config (list / apply, with dedupe + backup + rollback)
++- \`iterate_triage\` — manage "known_intentional" entries in the config (list / apply / remove / clear, with dedupe + backup + rollback)
+ - \`iterate_fix\` — apply ONE atomic fix: backs up the file, enforces the atomic max_lines threshold, writes the new content, and records the fix (id + diff summary) in \`.iterate/fixes/registry.json\`
+ - \`iterate_diff\` — show the accumulated diff for a fixed file (vs its original backup) or a per-file summary of all fixes
+ - \`iterate_rollback\` — revert a fix by id: restore the file from its backup, remove the fix from the registry, log a \`revert\` entry. Use when a round's validation fails
+diff --git a/harness/iterate-plugin/dist/tools/report.js b/harness/iterate-plugin/dist/tools/report.js
+index 45200cf5..9eb60f5e 100644
+--- a/harness/iterate-plugin/dist/tools/report.js
++++ b/harness/iterate-plugin/dist/tools/report.js
+@@ -28,6 +28,7 @@ import { iterateDir, transcriptPath } from "../paths.js";
+ import { readQualityGate } from "./quality-store.js";
+ import { readExperienceBank } from "./experience-store.js";
+ import { readDefenseEvents } from "./defense-store.js";
++import { readTrendSummary } from "./trend-store.js";
+ import { resultHeadline } from "./present.js";
+ import { renderRunReportMarkdown, renderRunReportSarif, renderRunReportJson, renderRunReportFence, REPORT_FORMATS } from "../report-render.js";
+ /** Formats accepted by the tool (kept in sync with the shared renderer). */
+@@ -117,6 +118,8 @@ export function registerReportTool(ctx) {
+                     written: { type: 'boolean' },
+                     reportPath: { type: 'string' },
+                     findings: { type: 'number' },
++                    /** Cross-session quality trend snapshot (v3.23). Read-only. */
++                    trend: { type: 'json' },
+                     error: { type: 'string' },
+                 },
+             },
+@@ -161,6 +164,13 @@ export function registerReportTool(ctx) {
+             catch {
+                 defenseEvents = null;
+             }
++            let trend = null;
++            try {
++                trend = readTrendSummary(projectRoot, 20);
++            }
++            catch {
++                trend = null;
++            }
+             const extra = { qualityGate, experienceBank, defenseEvents };
+             let content;
+             let sarif;
+@@ -229,6 +239,7 @@ export function registerReportTool(ctx) {
+                 written,
+                 ...(reportPath ? { reportPath } : {}),
+                 findings,
++                trend,
+             };
+         },
+     }));
+diff --git a/harness/iterate-plugin/dist/tools/transcript.js b/harness/iterate-plugin/dist/tools/transcript.js
+index 1e433860..158e6b84 100644
+--- a/harness/iterate-plugin/dist/tools/transcript.js
++++ b/harness/iterate-plugin/dist/tools/transcript.js
+@@ -30,6 +30,8 @@ import { transcriptPath, fixRegistryPath } from "../paths.js";
+ import { ReviewTranscriptBuilder, MAX_TIMELINE, MAX_ROUNDS, normalizeManifestBounds, capTranscriptDiff } from "../transcript.js";
+ import { readDecisionLogDetailed } from "./decision-log.js";
+ import { readQualityGate } from "./quality-store.js";
++import { buildTrendRunPointFromManifest, recordTrendRun, readTrendSummary, sessionIdOfSession, } from "./trend-store.js";
++import { legacyRunId } from "../trend-model.js";
+ import { readLive } from "../live.js";
+ import { buildRunRecord, appendRunRecord, readRunRecords, sessionOf, } from "../session-record.js";
+ /** Severity tally over a manifest's (globally deduped) findings. */
+@@ -223,6 +225,27 @@ export function readRegistryDiffs(projectRoot) {
+     }
+     return out;
+ }
++/**
++ * Preserve the run identity across captures when the host exposes no dsh
++ * session (tests, direct tool use, older hosts). A fresh manifest must not
++ * silently branch into a second archive point just because the fallback id is
++ * derived from the new capture timestamp.
++ */
++function readPersistedRunId(projectRoot) {
++    try {
++        const file = transcriptPath(projectRoot);
++        if (!existsSync(file))
++            return null;
++        const parsed = JSON.parse(readFileSync(file, 'utf-8'));
++        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
++            return null;
++        const runId = parsed.runId;
++        return typeof runId === 'string' && runId.trim() ? runId.trim() : null;
++    }
++    catch {
++        return null;
++    }
++}
+ /**
+  * Structural gate for a parsed `.iterate/transcript.json` payload.
+  *
+@@ -360,6 +383,12 @@ export function registerTranscriptTool(ctx) {
+                 oneOf: [{ type: 'string' }, { type: 'null' }],
+                 description: 'For `nudge`: steering text to set. `null` (or an empty/whitespace-only string) clears the stored nudge.',
+             },
++            runId: {
++                type: 'string',
++                description: 'For `capture`: optional run identity override. Normally derived as `session:<dsh-session-id>` so ' +
++                    'repeat captures update ONE cross-session trend point; without a session the previous manifest runId ' +
++                    'is preserved, then a stable legacy hash is used.',
++            },
+             path: { type: 'string', description: 'Project root directory (default: current working directory).' },
+         },
+         output: {
+@@ -390,6 +419,14 @@ export function registerTranscriptTool(ctx) {
+                         type: 'json',
+                         description: 'For `capture`/`read`: the session-link outcome/position (`{linked, seq}` on capture, `{seq, updatedAt}` on a recovery).',
+                     },
++                    trend: {
++                        type: 'json',
++                        description: 'For `capture`: the cross-session trend summary after this run was archived (also what the F12 panel renders).',
++                    },
++                    trendError: {
++                        type: 'string',
++                        description: 'For `capture`: the archive write failed; the transcript itself was still persisted.',
++                    },
+                     error: { type: 'string' },
+                 },
+             },
+@@ -550,6 +587,7 @@ export function registerTranscriptTool(ctx) {
+                     // into a `normal` one.
+                     const fallbackOpts = {
+                         project: projectRoot,
++                        runId: typeof manifest?.runId === 'string' ? manifest.runId : null,
+                         mode: (manifest?.mode === 'dry-run' || manifest?.mode === 'normal' ? manifest.mode : null),
+                         taskMode: (manifest?.taskMode === 'code' || manifest?.taskMode === 'iterate' ? manifest.taskMode : null),
+                         approval,
+@@ -601,7 +639,25 @@ export function registerTranscriptTool(ctx) {
+             const taskMode = args.taskMode === 'code' || args.taskMode === 'iterate' ? args.taskMode : undefined;
+             const goal = typeof args.goal === 'string' ? args.goal : '';
+             const maxRounds = typeof args.maxRounds === 'number' ? Math.floor(args.maxRounds) : 0;
+-            const builder = new ReviewTranscriptBuilder({ project: projectRoot, mode, taskMode, approval, goal, maxRounds });
++            const captureSession = sessionOf(exec);
++            const captureSessionId = sessionIdOfSession(captureSession);
++            // One dsh session = one archive point. `session:<id>` makes repeat
++            // captures upsert the same trend row instead of creating a new session
++            // each time; explicit override > session > preserved prior id > legacy
++            // hash (assigned after serialize so it can use the real updatedAt).
++            const runId = (typeof args.runId === 'string' && args.runId.trim() ? args.runId.trim() : '') ||
++                (captureSessionId ? `session:${captureSessionId}` : '') ||
++                readPersistedRunId(projectRoot) ||
++                undefined;
++            const builder = new ReviewTranscriptBuilder({
++                project: projectRoot,
++                runId,
++                mode,
++                taskMode,
++                approval,
++                goal,
++                maxRounds,
++            });
+             const report = args.report;
+             const reportFindings = report && typeof report === 'object' && Array.isArray(report.findings)
+                 ? report.findings
+@@ -709,6 +765,9 @@ export function registerTranscriptTool(ctx) {
+             else if (roundsExecuted > 0)
+                 builder.finish('max_rounds_reached');
+             const manifest = builder.serialize();
++            if (!manifest.runId) {
++                manifest.runId = legacyRunId(manifest.project, manifest.goal, manifest.updatedAt);
++            }
+             const persisted = await persistChecked(file, manifest);
+             if (!persisted.ok) {
+                 return { operation: 'capture', found: true, updated: false, error: persisted.error };
+@@ -722,17 +781,34 @@ export function registerTranscriptTool(ctx) {
+             // recovered run keeps its PASS/FAIL badge. An absent gate reads as the
+             // store's default (`pending`); a corrupt/throwing read degrades to
+             // `null` and never fails the capture.
+-            let qualityStatus = null;
++            let qualityGate = null;
+             try {
+-                qualityStatus = readQualityGate(projectRoot).overallStatus ?? null;
++                qualityGate = readQualityGate(projectRoot);
+             }
+             catch {
+-                qualityStatus = null;
++                qualityGate = null;
+             }
+-            const linkSession = await appendRunRecord(sessionOf(exec), runRecordFromManifest(manifest, qualityStatus));
++            const qualityStatus = qualityGate?.overallStatus ?? null;
++            const linkSession = await appendRunRecord(captureSession, runRecordFromManifest(manifest, qualityStatus));
+             sessionRecord = (linkSession.ok
+                 ? { linked: true, seq: linkSession.seq }
+                 : { linked: false, supported: linkSession.supported, reason: linkSession.error });
++            // Cross-session archive: this is what makes F12 (and `iterate_trend`)
++            // able to compare today's run with the previous session. Best-effort:
++            // the transcript write above already succeeded, so an archive failure
++            // is reported as `trendError` instead of failing the capture.
++            let trend;
++            let trendError;
++            try {
++                const point = buildTrendRunPointFromManifest(manifest, qualityGate, {
++                    sessionId: captureSessionId,
++                });
++                recordTrendRun(projectRoot, point);
++                trend = readTrendSummary(projectRoot, 20);
++            }
++            catch (err) {
++                trendError = `failed to archive cross-session trend: ${err instanceof Error ? err.message : String(err)}`;
++            }
+             const live = await readLive(projectRoot);
+             return {
+                 operation: 'capture',
+@@ -741,6 +817,8 @@ export function registerTranscriptTool(ctx) {
+                 live: live,
+                 transcript: manifest,
+                 sessionRecord,
++                ...(trend !== undefined ? { trend } : {}),
++                ...(trendError ? { trendError } : {}),
+             };
+         },
+     }));
+@@ -749,6 +827,7 @@ export function registerTranscriptTool(ctx) {
+ function rehydrateBuilder(manifest, approval) {
+     const builder = new ReviewTranscriptBuilder({
+         project: manifest.project,
++        runId: manifest.runId ?? null,
+         mode: manifest.mode ?? null,
+         taskMode: manifest.taskMode ?? null,
+         approval,
+diff --git a/harness/iterate-plugin/dist/tools/triage.js b/harness/iterate-plugin/dist/tools/triage.js
+index 83c55cbc..8b920aeb 100644
+--- a/harness/iterate-plugin/dist/tools/triage.js
++++ b/harness/iterate-plugin/dist/tools/triage.js
+@@ -85,6 +85,46 @@ export function validateTriageEntries(entries) {
+     }
+     return errors;
+ }
++/**
++ * Validate a caller-supplied remove-target list.
++ *
++ * `remove` matches entries by identity key (file|dimension|line) only — the
++ * `reason` is a payload of `apply`, NOT part of the identity, so it is
++ * optional here. Everything else mirrors {@link validateTriageEntries}.
++ *
++ * @param {unknown} entries
++ * @returns {string[]} Validation error messages (empty when valid).
++ */
++export function validateRemoveTargets(entries) {
++    const errors = [];
++    if (!Array.isArray(entries)) {
++        errors.push('entries must be an array');
++        return errors;
++    }
++    if (entries.length > MAX_ENTRIES) {
++        errors.push(`entries must not exceed ${MAX_ENTRIES} items (got ${entries.length})`);
++        return errors;
++    }
++    for (let i = 0; i < entries.length; i++) {
++        const prefix = `entries[${i}]`;
++        const e = entries[i];
++        if (!e || typeof e !== 'object') {
++            errors.push(`${prefix} must be an object`);
++            continue;
++        }
++        const entry = e;
++        if (typeof entry.file !== 'string' || entry.file.trim().length === 0) {
++            errors.push(`${prefix}.file must be a non-empty string`);
++        }
++        if (typeof entry.dimension !== 'string' || entry.dimension.trim().length === 0) {
++            errors.push(`${prefix}.dimension must be a non-empty string`);
++        }
++        if (entry.line !== undefined && normalizeEntryLine(entry.line) === undefined) {
++            errors.push(`${prefix}.line must be a positive integer when present`);
++        }
++    }
++    return errors;
++}
+ /**
+  * Build the dedupe key for a known-intentional entry.
+  * Semantics mirror review.ts filterKnownIntentional: a whole-file entry
+@@ -161,6 +201,42 @@ export function buildConfigWithKnownIntentional(config, entries) {
+     next[PERSONALIZATION_KEY] = personalization;
+     return next;
+ }
++/**
++ * Remove entries from the known-intentional list by key.
++ *
++ * The removal set is deduped by {@link entryKey} first, then every existing
++ * entry whose key is in the target set is dropped. Entries not present in the
++ * list are counted as `skipped` (mirrors the `skipped` report of a merge, so a
++ * repeat `remove` of an already-removed entry is not silently swallowed — the
++ * caller sees it did nothing).
++ *
++ * @param {KnownIntentional[]} existing
++ * @param {KnownIntentional[]} targets
++ * @returns {{ entries: KnownIntentional[]; removed: number; skipped: number }}
++ */
++export function removeKnownIntentional(existing, targets) {
++    const targetKeys = new Set();
++    for (const t of targets) {
++        targetKeys.add(entryKey(t));
++    }
++    const entries = [];
++    let removed = 0;
++    for (const entry of existing) {
++        if (targetKeys.has(entryKey(entry))) {
++            removed++;
++        }
++        else {
++            entries.push(entry);
++        }
++    }
++    // `skipped` = target keys that did NOT match any live entry (deduped).
++    let skipped = 0;
++    for (const key of targetKeys) {
++        if (!existing.some((e) => entryKey(e) === key))
++            skipped++;
++    }
++    return { entries, removed, skipped };
++}
+ /** Read the raw known-intentional list from a config object (may be absent). */
+ export function readKnownIntentional(config) {
+     const personalization = config[PERSONALIZATION_KEY];
+@@ -243,49 +319,107 @@ function applyEntries(projectRoot, incoming) {
+         }
+         const existing = readKnownIntentional(config);
+         const { merged, added, skipped, dropped } = mergeKnownIntentional(existing, incoming);
+-        const nextConfig = buildConfigWithKnownIntentional(config, merged);
+-        const hadFile = existsSync(configPath);
+-        const backupPath = hadFile ? `${configPath}.bak-${backupSuffix()}` : null;
+-        if (backupPath) {
+-            try {
+-                copyFileSync(configPath, backupPath);
+-            }
+-            catch (err) {
+-                return {
+-                    ok: false,
+-                    error: `Failed to create backup: ${String(err)}`,
+-                };
+-            }
++        return persistKnownIntentional(projectRoot, configPath, config, merged, { added, skipped, dropped });
++    });
++}
++/**
++ * Remove known-intentional entries: backup, filter, write, rollback on failure.
++ * Mirrors `applyEntries` exactly (same lock, same backup + rollback semantics)
++ * so a `remove` can never be lost to an interleaved apply/write.
++ */
++function removeEntries(projectRoot, targets) {
++    const configPath = join(projectRoot, CONFIG_FILE);
++    return withProjectLock(projectRoot, 'config-write', () => {
++        let config;
++        try {
++            config = readConfigFile(configPath);
++        }
++        catch (err) {
++            return { ok: false, error: `Failed to read config: ${String(err)}` };
+         }
+-        const yamlText = yaml.dump(nextConfig, { noRefs: true });
++        const existing = readKnownIntentional(config);
++        const { entries, removed, skipped } = removeKnownIntentional(existing, targets);
++        return persistKnownIntentional(projectRoot, configPath, config, entries, { removed, skipped });
++    });
++}
++/**
++ * Clear every known-intentional entry: backup, empty the list, write, rollback
++ * on failure. Other top-level config fields are untouched. `cleared` reports
++ * how many entries were actually removed (0 for an already-empty list).
++ */
++function clearEntries(projectRoot) {
++    const configPath = join(projectRoot, CONFIG_FILE);
++    return withProjectLock(projectRoot, 'config-write', () => {
++        let config;
+         try {
+-            writeTextAtomic(configPath, yamlText);
++            config = readConfigFile(configPath);
++        }
++        catch (err) {
++            return { ok: false, error: `Failed to read config: ${String(err)}` };
++        }
++        const existing = readKnownIntentional(config);
++        const cleared = existing.length;
++        return persistKnownIntentional(projectRoot, configPath, config, [], { cleared });
++    });
++}
++/**
++ * Shared write cycle for every known_intentional mutation: build the next
++ * config, back up the existing file, write atomically, and roll back on a
++ * failed write. Runs INSIDE the config-write lock (callers hold it).
++ */
++function persistKnownIntentional(projectRoot, configPath, config, nextEntries, report) {
++    const nextConfig = buildConfigWithKnownIntentional(config, nextEntries);
++    const hadFile = existsSync(configPath);
++    const backupPath = hadFile ? `${configPath}.bak-${backupSuffix()}` : null;
++    if (backupPath) {
++        try {
++            copyFileSync(configPath, backupPath);
+         }
+         catch (err) {
+-            // Rollback: restore the backup, or REMOVE the file we just created when
+-            // there was no prior config — an empty file left behind would poison all
+-            // future config reads (empty YAML is not a valid mapping).
+-            let rollbackError = '';
+-            try {
+-                if (backupPath)
+-                    copyFileSync(backupPath, configPath);
+-                else if (existsSync(configPath))
+-                    rmSync(configPath, { force: true });
+-            }
+-            catch (rbErr) {
+-                rollbackError = `; rollback also failed: ${String(rbErr)}`;
+-            }
+             return {
+                 ok: false,
+-                error: `Failed to write config: ${String(err)}${rollbackError}`,
++                error: `Failed to create backup: ${String(err)}`,
+             };
+         }
+-        // Success: bound the accumulation of timestamped backups so a long-lived
+-        // project never collects an unbounded pile of config snapshots.
+-        if (backupPath)
+-            pruneOldConfigBackups(configPath);
+-        return { ok: true, added, skipped, dropped, count: merged.length, configPath, backupPath };
+-    });
++    }
++    const yamlText = yaml.dump(nextConfig, { noRefs: true });
++    try {
++        writeTextAtomic(configPath, yamlText);
++    }
++    catch (err) {
++        // Rollback: restore the backup, or REMOVE the file we just created when
++        // there was no prior config — an empty file left behind would poison all
++        // future config reads (empty YAML is not a valid mapping).
++        let rollbackError = '';
++        try {
++            if (backupPath)
++                copyFileSync(backupPath, configPath);
++            else if (existsSync(configPath))
++                rmSync(configPath, { force: true });
++        }
++        catch (rbErr) {
++            rollbackError = `; rollback also failed: ${String(rbErr)}`;
++        }
++        return {
++            ok: false,
++            error: `Failed to write config: ${String(err)}${rollbackError}`,
++        };
++    }
++    // Success: bound the accumulation of timestamped backups so a long-lived
++    // project never collects an unbounded pile of config snapshots.
++    if (backupPath)
++        pruneOldConfigBackups(configPath);
++    return {
++        ok: true,
++        added: report.added ?? 0,
++        skipped: report.skipped ?? 0,
++        dropped: report.dropped ?? 0,
++        removed: report.removed ?? 0,
++        cleared: report.cleared ?? 0,
++        count: nextEntries.length,
++        configPath,
++        backupPath,
++    };
+ }
+ /**
+  * Register the `iterate_triage` tool.
+@@ -299,50 +433,68 @@ function applyEntries(projectRoot, incoming) {
+  *  - `apply`: merge validated entries into the config (dedupe by
+  *             file|dimension|line), with an automatic timestamped backup and
+  *             rollback if the write fails.
++ *  - `remove`: delete entries by the same file|dimension|line match, with the
++ *              same backup + rollback — the un-triage / un-waive path for a
++ *              mis-triaged or now-resolved verdict.
++ *  - `clear`: reset the whole known_intentional list (other config untouched).
+  *  - `list`:  read back the current known_intentional entries.
+  */
+ export function registerTriageTool(ctx) {
+     ctx.tools.register(defineTool({
+         name: 'iterate_triage',
+-        // Pending-call card (#12): `apply` rewrites iterate.config.yaml (with
+-        // backup + rollback) — it must read as a config write, not a read, and
+-        // name how many entries it will merge. `list` is a plain read and keeps
+-        // the default presentation. Pure: derived from args only.
++        // Pending-call card (#12): `apply`/`remove`/`clear` rewrite
++        // iterate.config.yaml (with backup + rollback) — they must read as a
++        // config write, not a read, and name how many entries they will touch.
++        // `list` is a plain read and keeps the default presentation. Pure:
++        // derived from args only.
+         presentCall: (args) => {
+             const a = args;
+-            if (a.operation !== 'apply')
++            if (a.operation !== 'apply' && a.operation !== 'remove' && a.operation !== 'clear') {
+                 return undefined;
++            }
++            if (a.operation === 'clear') {
++                return {
++                    card: 'generic',
++                    title: 'Clear all known_intentional entries from iterate.config.yaml',
++                    kind: 'edit',
++                };
++            }
+             const count = Array.isArray(a.entries) ? a.entries.length : 0;
++            const verb = a.operation === 'remove' ? 'Remove' : 'Apply';
+             return {
+                 card: 'generic',
+                 title: count > 0
+-                    ? `Apply ${count} known_intentional ${count === 1 ? 'entry' : 'entries'} to iterate.config.yaml`
+-                    : 'Apply known_intentional entries to iterate.config.yaml',
++                    ? `${verb} ${count} known_intentional ${count === 1 ? 'entry' : 'entries'} ${a.operation === 'remove' ? 'from' : 'to'} iterate.config.yaml`
++                    : `${verb} known_intentional entries ${a.operation === 'remove' ? 'from' : 'to'} iterate.config.yaml`,
+                 kind: 'edit',
+             };
+         },
+-        // `list` is a pure config read; `apply` rewrites iterate.config.yaml →
+-        // only list joins a parallel dispatch group.
++        // `list` is a pure config read; `apply`/`remove`/`clear` rewrite
++        // iterate.config.yaml → only list joins a parallel dispatch group.
+         isConcurrencySafe: (args) => args.operation === 'list',
+         description: 'Manage `personalization.known_intentional` entries in iterate.config.yaml. ' +
+             'Use `apply` to write back triage verdicts (entries where the reviewer said "known intentional") so ' +
+             'future review rounds filter them out. Entries are deduped by file|dimension|line and the config is ' +
+             'backed up before writing. The list is capped at 1000 entries — when a merge overflows it, the OLDEST ' +
+-            'entries are evicted and the result reports `dropped`. Use `list` to read the current entries. ' +
++            'entries are evicted and the result reports `dropped`. Use `list` to read the current entries, ' +
++            '`remove` to un-mark a mis-triaged or now-resolved entry (same file|dimension|line match as `apply`, ' +
++            'with the same backup + rollback), and `clear` to reset the whole list. ' +
+             'The client browser cannot write files, so this tool is the write-back channel for the triage panel.',
+         parameters: {
+             operation: {
+                 type: 'string',
+                 required: true,
+-                description: '"apply" to merge entries into the config, "list" to read them back.',
+-                enum: ['apply', 'list'],
++                description: '"apply" to merge entries into the config, "remove" to delete entries, "clear" to reset the list, "list" to read them back.',
++                enum: ['apply', 'remove', 'clear', 'list'],
+             },
+             entries: {
+                 type: 'json',
+                 description: 'For `apply`: array of known-intentional entries, e.g. ' +
+                     '[{"file":"src/a.ts","line":42,"dimension":"security","reason":"..."}]. ' +
+                     'Each entry needs non-empty string file/dimension/reason; line is an optional positive integer ' +
+-                    '(omitted = whole file).',
++                    '(omitted = whole file). ' +
++                    'For `remove`: the same shape, but only file/dimension/line are matched (reason is ignored) — ' +
++                    'pass the exact entry (or a key-only subset) you want to un-mark.',
+             },
+             path: {
+                 type: 'string',
+@@ -359,6 +511,10 @@ export function registerTriageTool(ctx) {
+                     skipped: { type: 'integer' },
+                     /** Entries evicted from the FRONT of the list (total cap hit). */
+                     dropped: { type: 'integer' },
++                    /** remove: how many entries were actually removed. */
++                    removed: { type: 'integer' },
++                    /** clear: how many entries were present before the reset. */
++                    cleared: { type: 'integer' },
+                     count: { type: 'integer' },
+                     path: { type: 'string' },
+                     backupPath: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+@@ -427,9 +583,54 @@ export function registerTriageTool(ctx) {
+                     backupPath: result.backupPath ?? null,
+                 };
+             }
++            if (args.operation === 'remove') {
++                const validation = validateRemoveTargets(args.entries);
++                if (validation.length > 0) {
++                    return { operation: 'remove', errors: validation, error: 'Invalid entries.' };
++                }
++                // Only file/dimension/line are matched (reason is ignored). Build the
++                // target keys the same way `apply` builds incoming entries so a
++                // `remove` and an `apply` always agree on what "the same entry" is.
++                const targets = args.entries.map((e) => {
++                    const raw = e;
++                    return {
++                        file: String(raw.file),
++                        ...(normalizeEntryLine(raw.line) !== undefined
++                            ? { line: normalizeEntryLine(raw.line) }
++                            : {}),
++                        dimension: String(raw.dimension),
++                        reason: typeof raw.reason === 'string' ? raw.reason : '',
++                    };
++                });
++                const result = removeEntries(projectRoot, targets);
++                if (!result.ok) {
++                    return { operation: 'remove', error: result.error };
++                }
++                return {
++                    operation: 'remove',
++                    removed: result.removed,
++                    skipped: result.skipped,
++                    count: result.count,
++                    path: result.configPath,
++                    backupPath: result.backupPath ?? null,
++                };
++            }
++            if (args.operation === 'clear') {
++                const result = clearEntries(projectRoot);
++                if (!result.ok) {
++                    return { operation: 'clear', error: result.error };
++                }
++                return {
++                    operation: 'clear',
++                    cleared: result.cleared,
++                    count: result.count,
++                    path: result.configPath,
++                    backupPath: result.backupPath ?? null,
++                };
++            }
+             return {
+                 operation: args.operation,
+-                error: 'Unknown operation. Use "apply" or "list".',
++                error: 'Unknown operation. Use "apply", "remove", "clear" or "list".',
+             };
+         },
+     }));
+diff --git a/harness/iterate-plugin/dist/transcript.js b/harness/iterate-plugin/dist/transcript.js
+index 767c1acf..d81a595b 100644
+--- a/harness/iterate-plugin/dist/transcript.js
++++ b/harness/iterate-plugin/dist/transcript.js
+@@ -184,6 +184,7 @@ function mergeReportIntoThread(thread, findings, readFiles) {
+  */
+ export class ReviewTranscriptBuilder {
+     project;
++    runId;
+     mode;
+     taskMode;
+     approval;
+@@ -205,6 +206,10 @@ export class ReviewTranscriptBuilder {
+     updatedAt;
+     constructor(input) {
+         this.project = input.project || '';
++        this.runId =
++            typeof input.runId === 'string' && input.runId.trim()
++                ? input.runId.trim().slice(0, 200)
++                : null;
+         this.mode =
+             input.mode === 'dry-run' || input.mode === 'normal' ? input.mode : null;
+         // v3.0: task_mode indicator. An explicit valid value wins; otherwise a
+@@ -601,6 +606,7 @@ export class ReviewTranscriptBuilder {
+         return {
+             version: TRANSCRIPT_VERSION,
+             project: this.project,
++            ...(this.runId ? { runId: this.runId } : {}),
+             updatedAt: this.updatedAt,
+             active: this.active,
+             mode: this.mode,
+@@ -859,6 +865,8 @@ export function normalizeManifestBounds(value) {
+     };
+     if (validations !== undefined)
+         out.validations = validations;
++    if (typeof m.runId === 'string' && m.runId.trim())
++        out.runId = m.runId.trim().slice(0, 200);
+     if (m.taskMode === 'code' || m.taskMode === 'iterate' || m.taskMode === null)
+         out.taskMode = m.taskMode;
+     if (typeof m.stoppedReason === 'string' || m.stoppedReason === null)
+diff --git a/harness/iterate-plugin/lib/client.js b/harness/iterate-plugin/lib/client.js
+index fa958ff8..c8ebd51f 100644
+--- a/harness/iterate-plugin/lib/client.js
++++ b/harness/iterate-plugin/lib/client.js
+@@ -1,4 +1,4 @@
+-/* iterate-plugin client source-digest: ee6dd6b38b4314a40cbb134125c96a7c8d9a6e486129f60845852e30e21091c8 */
++/* iterate-plugin client source-digest: de00de52fd1aab941adf91bf79725692fb00931f5a6b7043be69777973c89bc3 */
+ window.__ModuleLoader__.load({ id: "iterate-plugin", factory: (require) => {
+ var module = { exports: {} };
+ var exports = module.exports;
+@@ -1090,6 +1090,56 @@ function scanSessionForPreflight(session) {
+   const loose = findFirstInObject(session, isPreflightReport);
+   return loose ? normalizePreflightReport(loose) : null;
+ }
++var TREND_OPERATIONS = ["list", "record", "remove", "clear"];
++function isTrendSummary(obj) {
++  if (!obj || typeof obj !== "object") return false;
++  const o = (
++    /** @type {Record<string, unknown>} */
++    obj
++  );
++  return Array.isArray(safeGet(o, "runs")) && (safeGet(o, "schema") === "iterate-trend/1" || typeof safeGet(o, "count") === "number");
++}
++function isTrendResult(obj) {
++  if (!obj || typeof obj !== "object") return false;
++  const o = (
++    /** @type {Record<string, unknown>} */
++    obj
++  );
++  const op = safeGet(o, "operation");
++  if (typeof op !== "string" || TREND_OPERATIONS.indexOf(op) < 0) return false;
++  const summary = safeGet(o, "summary");
++  if (summary && typeof summary === "object") return true;
++  return typeof safeGet(o, "markdown") === "string" || typeof safeGet(o, "error") === "string";
++}
++function findTrendInObject(obj) {
++  return findFirstInObject(obj, (o) => isTrendSummary(o)) || findFirstInObject(obj, (o) => isTrendResult(o));
++}
++function extractTrendSummary(node) {
++  if (!node || typeof node !== "object") return null;
++  const o = (
++    /** @type {Record<string, unknown>} */
++    node
++  );
++  const summary = safeGet(o, "summary");
++  if (summary && typeof summary === "object" && Array.isArray(safeGet(summary, "runs"))) {
++    return (
++      /** @type {Record<string, unknown>} */
++      summary
++    );
++  }
++  if (Array.isArray(safeGet(o, "runs"))) return o;
++  return null;
++}
++function scanSessionForTrend(session) {
++  const node = latestToolResultNode(session, "iterate_trend", findTrendInObject);
++  if (node !== null) {
++    const found = findTrendInObject(node) ?? node;
++    const summary = extractTrendSummary(found);
++    if (summary) return summary;
++  }
++  const loose = findTrendInObject(session);
++  return loose ? extractTrendSummary(loose) : null;
++}
+ function isRunSummary(obj) {
+   if (!obj || typeof obj !== "object") return false;
+   const o = (
+@@ -1720,6 +1770,29 @@ function buildDefenseEventsListInstruction() {
+ ${JSON.stringify({ operation: "list" }, null, 2)}
+ \`\`\``;
+ }
++function buildTrendListInstruction() {
++  return `\u8BF7\u8C03\u7528 \`iterate_trend\` \u8BFB\u53D6\u8DE8\u4F1A\u8BDD\u8D28\u91CF\u8D8B\u52BF\uFF08\u5386\u53F2\u5F52\u6863\u5728 \`.iterate/runs.json\`\uFF0C\u6BCF\u4E2A dsh \u4F1A\u8BDD\u4E00\u4E2A\u70B9\uFF09\uFF0C\u5E76\u628A\u5B8C\u6574\u8FD4\u56DE\u7ED3\u679C\u56DE\u663E\u5230\u4F1A\u8BDD\u91CC\uFF1A
++
++\`\`\`json
++${JSON.stringify({ operation: "list", limit: 20 }, null, 2)}
++\`\`\``;
++}
++function buildTrendRecordInstruction() {
++  return `\u8BF7\u8C03\u7528 \`iterate_trend\` \u628A\u5F53\u524D transcript + \u8D28\u91CF\u95E8\u7981\u5F52\u6863\u4E3A\u4E00\u4E2A\u8DE8\u4F1A\u8BDD\u8D8B\u52BF\u70B9\uFF0C\u5E76\u628A\u8FD4\u56DE\u7ED3\u679C\u56DE\u663E\u5230\u4F1A\u8BDD\u91CC\uFF1A
++
++\`\`\`json
++${JSON.stringify({ operation: "record" }, null, 2)}
++\`\`\``;
++}
++function buildTrendRemoveInstruction(runId) {
++  const id = typeof runId === "string" ? runId.trim() : "";
++  const payload = id ? { operation: "remove", runId: id } : { operation: "list", limit: 20 };
++  return `\u8BF7\u8C03\u7528 \`iterate_trend\` \u5220\u9664\u4E00\u6761\u5F52\u6863\u8FD0\u884C${id ? `\uFF08\`${id}\`\uFF09` : ""}\uFF0C\u5E76\u628A\u8FD4\u56DE\u7ED3\u679C\u56DE\u663E\u5230\u4F1A\u8BDD\u91CC\uFF1A
++
++\`\`\`json
++${JSON.stringify(payload, null, 2)}
++\`\`\``;
++}
+ function buildDiskSnapshotInstruction() {
+   const lines = [
+     "\u8BF7\u4ECE\u78C1\u76D8\u62C9\u53D6 iterate \u5FEB\u7167\uFF1A\u9010\u4E2A\u8C03\u7528\u4E0B\u9762\u7684\u53EA\u8BFB\u5DE5\u5177\uFF0C\u5E76\u628A\u6BCF\u4E2A\u5DE5\u5177\u7684\u3010\u5B8C\u6574\u8FD4\u56DE\u7ED3\u679C\u3011\u539F\u6837\u56DE\u663E\u5230\u4F1A\u8BDD\u91CC\uFF08\u4E0D\u8981\u53EA\u7ED9\u6458\u8981\u2014\u2014\u63D2\u4EF6\u9762\u677F\u9760\u8FD9\u4E9B\u56DE\u663E\u586B\u5145\uFF09\uFF1A"
+@@ -1727,7 +1800,7 @@ function buildDiskSnapshotInstruction() {
+   DISK_SNAPSHOT_SOURCES.forEach((s, i) => {
+     lines.push(`${i + 1}. \`${s.tool}\`\uFF08${s.label}\uFF09\uFF1A${JSON.stringify(s.args)}`);
+   });
+-  lines.push("\u56DE\u663E\u540E\uFF0C\u89C2\u6D4B\u53F0\u5B9E\u65F6\u6D41 / F2 \u8DE8\u8F6E\u5BF9\u6BD4 / F5 \u65AD\u70B9 / F8 \u8D28\u91CF\u95E8\u7981 / F9 \u7ECF\u9A8C\u94F6\u884C / F10 \u9632\u5FA1\u4E8B\u4EF6\u4F1A\u81EA\u52A8\u8BFB\u53D6\u8FD9\u4E9B\u7ED3\u679C\u3002");
++  lines.push("\u56DE\u663E\u540E\uFF0C\u89C2\u6D4B\u53F0\u5B9E\u65F6\u6D41 / F2 \u8DE8\u8F6E\u5BF9\u6BD4 / F5 \u65AD\u70B9 / F8 \u8D28\u91CF\u95E8\u7981 / F9 \u7ECF\u9A8C\u94F6\u884C / F10 \u9632\u5FA1\u4E8B\u4EF6 / F12 \u8DE8\u4F1A\u8BDD\u8D8B\u52BF\u4F1A\u81EA\u52A8\u8BFB\u53D6\u8FD9\u4E9B\u7ED3\u679C\u3002");
+   return lines.join("\n");
+ }
+ var DISK_SNAPSHOT_SOURCES = [
+@@ -1736,6 +1809,7 @@ var DISK_SNAPSHOT_SOURCES = [
+   { tool: "iterate_quality_gate", args: { operation: "read" }, label: "\u8D28\u91CF\u95E8\u7981\u8BC1\u4E66" },
+   { tool: "iterate_experience", args: { operation: "list" }, label: "\u7ECF\u9A8C\u94F6\u884C" },
+   { tool: "iterate_defense_events", args: { operation: "list" }, label: "\u9632\u5FA1\u4E8B\u4EF6\u6D41" },
++  { tool: "iterate_trend", args: { operation: "list", limit: 20 }, label: "\u8DE8\u4F1A\u8BDD\u8D28\u91CF\u8D8B\u52BF" },
+   { tool: "iterate_history", args: {}, label: "\u51B3\u7B56\u65E5\u5FD7\u4E0E\u4FEE\u590D\u6CE8\u518C\u8868\uFF08\u8DE8\u8F6E/\u8DE8\u4F1A\u8BDD\u5BF9\u6BD4\uFF09" }
+ ];
+ function toolCalledInSession(session, toolName) {
+@@ -2806,6 +2880,387 @@ function runReportFilename(format, opts) {
+   return `iterate-report-${stamp}.${ext}`;
+ }
+ 
++// src/trend-model.ts
++var TREND_SCHEMA = "iterate-trend/1";
++var TREND_RUN_SCHEMA = "iterate-trend-run/1";
++var MAX_TREND_RUNS = 200;
++var TREND_SERIES_LIMIT = 12;
++function isObject(value) {
++  return !!value && typeof value === "object" && !Array.isArray(value);
++}
++function get2(value, key) {
++  if (!value || typeof value !== "object") return void 0;
++  try {
++    return value[key];
++  } catch {
++    return void 0;
++  }
++}
++function str(value) {
++  return typeof value === "string" ? value : "";
++}
++function int(value, min = 0, max = Number.MAX_SAFE_INTEGER) {
++  if (typeof value !== "number" || !Number.isFinite(value)) return min;
++  return Math.min(max, Math.max(min, Math.floor(value)));
++}
++function num(value, min, max) {
++  if (typeof value !== "number" || !Number.isFinite(value)) return null;
++  return Math.min(max, Math.max(min, value));
++}
++function oneOf(value, allowed) {
++  return typeof value === "string" && allowed.includes(value) ? value : null;
++}
++function trendTimeOf(iso) {
++  if (typeof iso !== "string" || !iso) return 0;
++  const ms = Date.parse(iso);
++  return Number.isFinite(ms) ? ms : 0;
++}
++function normalizeTrendRunPoint(raw) {
++  if (!isObject(raw)) return null;
++  const runId = str(get2(raw, "runId")) || (str(get2(raw, "sessionId")) ? `session:${str(get2(raw, "sessionId"))}` : "");
++  if (!runId) return null;
++  const recordedAt = str(get2(raw, "recordedAt"));
++  if (!recordedAt) return null;
++  const findingsRaw = get2(raw, "findings");
++  const total = int(get2(findingsRaw, "total"));
++  const critical = int(get2(findingsRaw, "critical"));
++  const high = int(get2(findingsRaw, "high"));
++  const medium = int(get2(findingsRaw, "medium"));
++  const low = int(get2(findingsRaw, "low"));
++  const gateRaw = get2(raw, "gate");
++  const status = oneOf(get2(gateRaw, "status"), ["pass", "fail", "pending"]);
++  const gateScore = num(get2(gateRaw, "score"), 0, 100);
++  const passRate = num(get2(gateRaw, "verificationPassRate"), 0, 100);
++  const dimensionsRaw = get2(gateRaw, "dimensions");
++  const dimensions = [];
++  const seenDims = /* @__PURE__ */ new Set();
++  if (Array.isArray(dimensionsRaw)) {
++    for (const d of dimensionsRaw) {
++      if (!isObject(d)) continue;
++      const dimension = str(get2(d, "dimension")).trim();
++      if (!dimension || seenDims.has(dimension)) continue;
++      seenDims.add(dimension);
++      dimensions.push({
++        dimension: dimension.slice(0, 120),
++        score: num(get2(d, "score"), 0, 100) ?? 0,
++        status: oneOf(get2(d, "status"), ["pass", "warn", "fail"]) ?? "warn",
++        convergenceRate: num(get2(d, "convergenceRate"), 0, 100) ?? 0
++      });
++      if (dimensions.length >= 50) break;
++    }
++  }
++  const convergenceRaw = get2(raw, "convergence");
++  const convergence = [];
++  if (Array.isArray(convergenceRaw)) {
++    for (const n of convergenceRaw) {
++      if (typeof n !== "number" || !Number.isFinite(n) || n < 0) continue;
++      convergence.push(Math.floor(n));
++      if (convergence.length >= 1e3) break;
++    }
++  }
++  return {
++    schema: TREND_RUN_SCHEMA,
++    runId: runId.slice(0, 200),
++    sessionId: str(get2(raw, "sessionId")) || (runId.startsWith("session:") ? runId.slice(8) : null),
++    recordedAt,
++    project: str(get2(raw, "project")).slice(0, 2e3),
++    goal: str(get2(raw, "goal")).slice(0, 2e3),
++    mode: oneOf(get2(raw, "mode"), ["dry-run", "normal"]),
++    taskMode: oneOf(get2(raw, "taskMode"), ["code", "iterate"]),
++    round: int(get2(raw, "round"), 0, 1e3),
++    maxRounds: int(get2(raw, "maxRounds"), 0, 1e3),
++    active: get2(raw, "active") === true,
++    stoppedReason: str(get2(raw, "stoppedReason")).slice(0, 120) || null,
++    findings: {
++      total: Math.max(total, critical + high + medium + low),
++      critical,
++      high,
++      medium,
++      low
++    },
++    fixedCount: int(get2(raw, "fixedCount"), 0, 1e5),
++    gate: {
++      status,
++      score: gateScore,
++      verificationPassRate: passRate,
++      dimensions
++    },
++    convergence
++  };
++}
++function normalizeTrendRuns(raw) {
++  const listRaw = Array.isArray(raw) ? raw : get2(raw, "runs");
++  if (!Array.isArray(listRaw)) return [];
++  const byId2 = /* @__PURE__ */ new Map();
++  for (const entry of listRaw) {
++    const point = normalizeTrendRunPoint(entry);
++    if (!point) continue;
++    const existing = byId2.get(point.runId);
++    if (!existing || trendTimeOf(point.recordedAt) >= trendTimeOf(existing.recordedAt)) {
++      byId2.set(point.runId, point);
++    }
++  }
++  return Array.from(byId2.values()).sort((a, b) => {
++    const ta = trendTimeOf(a.recordedAt);
++    const tb = trendTimeOf(b.recordedAt);
++    if (ta !== tb) return ta - tb;
++    return a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0;
++  });
++}
++function deltaOf(latest, previous, metric2) {
++  if (!latest || !previous) return null;
++  let a = null;
++  let b = null;
++  switch (metric2) {
++    case "gateScore":
++      a = latest.gate.score;
++      b = previous.gate.score;
++      break;
++    case "verificationPassRate":
++      a = latest.gate.verificationPassRate;
++      b = previous.gate.verificationPassRate;
++      break;
++    case "critical":
++      a = latest.findings.critical;
++      b = previous.findings.critical;
++      break;
++    case "findings":
++      a = latest.findings.total;
++      b = previous.findings.total;
++      break;
++    case "rounds":
++      a = latest.round;
++      b = previous.round;
++      break;
++  }
++  if (a === null || b === null) return null;
++  const delta = Math.round((a - b) * 100) / 100;
++  return delta === 0 ? null : { metric: metric2, delta };
++}
++var HIGHER_IS_WORSE = /* @__PURE__ */ new Set(["critical", "findings", "rounds"]);
++var HIGHER_IS_BETTER = /* @__PURE__ */ new Set(["gateScore", "verificationPassRate"]);
++function isRegression(delta) {
++  if (HIGHER_IS_WORSE.has(delta.metric)) return delta.delta > 0;
++  if (HIGHER_IS_BETTER.has(delta.metric)) return delta.delta < 0;
++  return false;
++}
++function computeTrendSummary(rawRuns, opts = {}) {
++  const ascending = normalizeTrendRuns(rawRuns);
++  const limit = int(opts.limit, 1, 50);
++  const newestFirst = ascending.slice(-limit).reverse();
++  const latest = ascending.length > 0 ? ascending[ascending.length - 1] : null;
++  const previous = ascending.length > 1 ? ascending[ascending.length - 2] : null;
++  const metrics = ["gateScore", "verificationPassRate", "critical", "findings", "rounds"];
++  const deltas = [];
++  for (const metric2 of metrics) {
++    const d = deltaOf(latest, previous, metric2);
++    if (d) deltas.push(d);
++  }
++  const regressions = deltas.filter(isRegression);
++  const improvements = deltas.filter((d) => !isRegression(d));
++  const weakDimensions = [];
++  if (latest) {
++    for (const dim of latest.gate.dimensions) {
++      if (dim.status === "pass") continue;
++      let streak = 0;
++      let runs = 0;
++      for (let i = ascending.length - 1; i >= 0 && runs < 5; i -= 1) {
++        const point = ascending[i];
++        const match = point.gate.dimensions.find((d) => d.dimension === dim.dimension);
++        if (!match) break;
++        runs += 1;
++        if (match.status === "pass") break;
++        if (streak === runs - 1) streak += 1;
++      }
++      weakDimensions.push({
++        dimension: dim.dimension,
++        status: dim.status,
++        score: dim.score,
++        streak,
++        runs
++      });
++    }
++    weakDimensions.sort((a, b) => b.streak - a.streak || a.score - b.score || a.dimension.localeCompare(b.dimension));
++  }
++  const seriesPoints = ascending.slice(-TREND_SERIES_LIMIT);
++  const series = {
++    runIds: seriesPoints.map((p) => p.runId),
++    gateScores: seriesPoints.map((p) => p.gate.score),
++    critical: seriesPoints.map((p) => p.findings.critical),
++    findings: seriesPoints.map((p) => p.findings.total),
++    verificationPassRates: seriesPoints.map((p) => p.gate.verificationPassRate)
++  };
++  const finished = ascending.filter((p) => p.round > 0 && !p.active);
++  const avgRounds = finished.length > 0 ? Math.round(finished.reduce((sum, p) => sum + p.round, 0) / finished.length * 10) / 10 : null;
++  let convergenceDirection = null;
++  if (latest && previous && latest.round > 0 && previous.round > 0) {
++    convergenceDirection = latest.round < previous.round ? "faster" : latest.round > previous.round ? "slower" : "flat";
++  }
++  return {
++    schema: TREND_SCHEMA,
++    count: ascending.length,
++    runs: newestFirst,
++    latest,
++    previous,
++    deltas,
++    regressions,
++    improvements,
++    weakDimensions,
++    series,
++    avgRounds,
++    convergenceDirection
++  };
++}
++function normalizeTrendSummary(raw) {
++  const runsRaw = get2(raw, "runs");
++  const summary = computeTrendSummary(Array.isArray(runsRaw) ? runsRaw : raw, { limit: 50 });
++  const declared = int(get2(raw, "count"), 0, MAX_TREND_RUNS);
++  if (declared > summary.count) summary.count = declared;
++  if (declared > 0 && summary.latest === null) {
++    const latest = normalizeTrendRunPoint(get2(raw, "latest"));
++    if (latest) summary.latest = latest;
++  }
++  return summary;
++}
++var LABELS = {
++  zh: {
++    title: "\u8DE8\u4F1A\u8BDD\u8D28\u91CF\u8D8B\u52BF",
++    empty: "\u5C1A\u65E0\u5F52\u6863\u8FD0\u884C\uFF1A\u8FD0\u884C\u7ED3\u675F\u540E `iterate_transcript capture` \u4F1A\u81EA\u52A8\u5F52\u6863\uFF1B\u4E5F\u53EF\u8C03\u7528 `iterate_trend record`\u3002",
++    runs: "\u5DF2\u5F52\u6863\u4F1A\u8BDD",
++    latest: "\u6700\u65B0\u4F1A\u8BDD",
++    vsPrevious: "\u5BF9\u6BD4\u4E0A\u6B21",
++    noPrevious: "\u53EA\u6709\u4E00\u4E2A\u5F52\u6863\u4F1A\u8BDD\uFF0C\u6682\u65E0\u5BF9\u6BD4",
++    regressions: "\u56DE\u5F52",
++    improvements: "\u6539\u5584",
++    sticky: "\u987D\u56FA\u7EF4\u5EA6",
++    none: "\u65E0",
++    avgRounds: "\u5E73\u5747\u8F6E\u6B21",
++    speed: "\u6536\u655B\u901F\u5EA6",
++    faster: "\u66F4\u5FEB",
++    slower: "\u66F4\u6162",
++    flat: "\u6301\u5E73",
++    time: "\u65F6\u95F4",
++    goal: "\u76EE\u6807",
++    mode: "\u6A21\u5F0F",
++    rounds: "\u8F6E\u6B21",
++    findings: "\u53D1\u73B0",
++    critical: "critical",
++    fixed: "\u4FEE\u590D",
++    gate: "\u95E8\u7981",
++    passRate: "\u9A8C\u8BC1\u901A\u8FC7\u7387",
++    score: "\u5F97\u5206",
++    yes: "\u662F",
++    no: "\u5426",
++    noValue: "\u2014"
++  },
++  en: {
++    title: "Cross-session quality trend",
++    empty: "No archived sessions yet: `iterate_transcript capture` archives automatically after a run, or call `iterate_trend record`.",
++    runs: "Archived sessions",
++    latest: "Latest session",
++    vsPrevious: "vs previous",
++    noPrevious: "Only one archived session; nothing to compare yet",
++    regressions: "Regressions",
++    improvements: "Improvements",
++    sticky: "Sticky dimensions",
++    none: "none",
++    avgRounds: "Average rounds",
++    speed: "Convergence speed",
++    faster: "faster",
++    slower: "slower",
++    flat: "flat",
++    time: "Time",
++    goal: "Goal",
++    mode: "Mode",
++    rounds: "Rounds",
++    findings: "Findings",
++    critical: "critical",
++    fixed: "Fixes",
++    gate: "Gate",
++    passRate: "Validation pass rate",
++    score: "score",
++    yes: "yes",
++    no: "no",
++    noValue: "\u2014"
++  }
++};
++function trendMetricLabel(metric2, lang = "zh") {
++  const zh = {
++    gateScore: "\u95E8\u7981\u5F97\u5206",
++    verificationPassRate: "\u9A8C\u8BC1\u901A\u8FC7\u7387",
++    critical: "critical \u6570",
++    findings: "\u53D1\u73B0\u6570",
++    rounds: "\u8F6E\u6B21"
++  };
++  const en = {
++    gateScore: "Gate score",
++    verificationPassRate: "Validation pass rate",
++    critical: "critical count",
++    findings: "Findings",
++    rounds: "Rounds"
++  };
++  return (lang === "en" ? en : zh)[metric2];
++}
++function signed(n) {
++  if (n === 0) return "0";
++  return n > 0 ? `+${n}` : `\u2212${Math.abs(n)}`;
++}
++function shortTime(iso) {
++  const ms = trendTimeOf(iso);
++  if (!ms) return iso.slice(0, 16) || "\u2014";
++  return new Date(ms).toISOString().slice(0, 16).replace("T", " ");
++}
++function renderTrendMarkdown(summary, lang = "zh") {
++  const L = LABELS[lang];
++  const out = [];
++  out.push(`## ${L.title}`);
++  out.push("");
++  if (!summary.latest) {
++    out.push(`_${L.empty}_`);
++    return out.join("\n");
++  }
++  const latest = summary.latest;
++  const gateText = latest.gate.status ? `${latest.gate.status.toUpperCase()}${latest.gate.score !== null ? ` (${latest.gate.score})` : ""}` : L.noValue;
++  out.push(`- ${L.runs}: ${summary.count}`);
++  out.push(
++    `- ${L.latest}: ${shortTime(latest.recordedAt)} \xB7 ${latest.mode ?? L.noValue} \xB7 ${L.rounds} ${latest.round}/${latest.maxRounds || L.noValue} \xB7 ${L.findings} ${latest.findings.total} (critical ${latest.findings.critical}) \xB7 ${L.gate} ${gateText}`
++  );
++  if (summary.deltas.length > 0) {
++    const parts = summary.deltas.map((d) => `${trendMetricLabel(d.metric, lang)} ${signed(d.delta)}`);
++    out.push(`- ${L.vsPrevious}: ${parts.join(" \xB7 ")}`);
++  } else {
++    out.push(`- ${L.vsPrevious}: ${L.noPrevious}`);
++  }
++  if (summary.regressions.length > 0) {
++    out.push(
++      `- **${L.regressions}**: ${summary.regressions.map((d) => `${trendMetricLabel(d.metric, lang)} ${signed(d.delta)}`).join(" \xB7 ")}`
++    );
++  }
++  if (summary.weakDimensions.length > 0) {
++    out.push(
++      `- **${L.sticky}**: ${summary.weakDimensions.map((d) => `${d.dimension} (${d.status}, ${d.streak}\xD7)`).join(" \xB7 ")}`
++    );
++  }
++  if (summary.avgRounds !== null) out.push(`- ${L.avgRounds}: ${summary.avgRounds}`);
++  if (summary.convergenceDirection) out.push(`- ${L.speed}: ${L[summary.convergenceDirection]}`);
++  out.push("");
++  out.push(
++    `| ${L.time} | ${L.mode} | ${L.goal} | ${L.rounds} | ${L.findings} | ${L.critical} | ${L.fixed} | ${L.gate} | ${L.passRate} |`
++  );
++  out.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
++  const rows = summary.runs.length > 0 ? summary.runs : [latest];
++  for (const run of rows) {
++    const mode = run.mode ?? L.noValue;
++    const goal = (run.goal || L.noValue).replace(/\|/g, "\\|").slice(0, 80);
++    const gate = run.gate.status ? `${run.gate.status.toUpperCase()}${run.gate.score !== null ? ` ${run.gate.score}` : ""}` : L.noValue;
++    const passRate = run.gate.verificationPassRate !== null ? `${run.gate.verificationPassRate}%` : L.noValue;
++    out.push(
++      `| ${shortTime(run.recordedAt)} | ${mode} | ${goal} | ${run.round} | ${run.findings.total} | ${run.findings.critical} | ${run.fixedCount} | ${gate} | ${passRate} |`
++    );
++  }
++  return out.join("\n");
++}
++
+ // src/client/i18n.ts
+ var LANG_STORAGE_KEY = "iterate-ui-lang";
+ var LANG_NAMES = {
+@@ -3244,7 +3699,36 @@ var EN = {
+   "\u590D\u5236\u8BE5\u547D\u4EE4\u7684\u5B8C\u6574\u8F93\u51FA\uFF08\u53EF\u7C98\u8D34\u8FDB PR / issue\uFF09": "Copy this command's full output (paste into a PR / issue)",
+   \u590D\u5236\u8F93\u51FA: "Copy output",
+   \u8BE5\u547D\u4EE4\u6CA1\u6709\u4EA7\u751F\u8F93\u51FA: "This command produced no output",
+-  "{a0} \u6761\u53EF\u67E5\u770B\u8F93\u51FA": "{a0} with viewable output"
++  "{a0} \u6761\u53EF\u67E5\u770B\u8F93\u51FA": "{a0} with viewable output",
++  // v3.23 — cross-session quality trend (F12)
++  "\u8DE8\u4F1A\u8BDD\u8D28\u91CF\u8D8B\u52BF": "Cross-session quality trend",
++  "{a0} \u4E2A\u4F1A\u8BDD": "{a0} sessions",
++  "\u590D\u5236 iterate_trend list \u6307\u4EE4\uFF08\u542B JSON \u53C2\u6570\uFF09": "Copy the iterate_trend list instruction (with its JSON arguments)",
++  \u5237\u65B0\u8D8B\u52BF: "Refresh trend",
++  "\u590D\u5236 iterate_trend record \u6307\u4EE4\uFF0C\u628A\u5F53\u524D\u8FD0\u884C\u5F52\u6863\u4E3A\u4E00\u4E2A\u8D8B\u52BF\u70B9": "Copy the iterate_trend record instruction to archive the current run as one trend point",
++  \u5F52\u6863\u5F53\u524D\u8FD0\u884C: "Archive current run",
++  "\u590D\u5236\u8D8B\u52BF Markdown \u8868\u683C\uFF08\u53EF\u7C98\u8D34\u8FDB PR / issue\uFF09": "Copy the trend Markdown table (paste into a PR / issue)",
++  "\u8DE8\u4F1A\u8BDD\u8D8B\u52BF\u5F52\u6863": "Cross-session trend archive",
++  "\u6BCF\u4E2A dsh \u4F1A\u8BDD\u5728 iterate_transcript capture \u540E\u4F1A\u81EA\u52A8\u5F52\u6863\u4E00\u4E2A\u70B9\uFF1B\u5148\u8DD1\u4E00\u8F6E\u518D\u770B\u8D8B\u52BF\u3002": "Each dsh session archives one point after iterate_transcript capture; finish a run first, then check the trend.",
++  "\u8D8B\u52BF\u6309 dsh \u4F1A\u8BDD\u5F52\u6863\uFF08.iterate/runs.json\uFF09\uFF0C\u5BF9\u6BD4\u6700\u65B0\u4E0E\u4E0A\u4E00\u6B21\u4F1A\u8BDD\u7684\u95E8\u7981\u5F97\u5206\u3001\u9A8C\u8BC1\u901A\u8FC7\u7387\u3001\u53D1\u73B0\u6570\u4E0E\u8F6E\u6B21\uFF0C\u5E76\u6807\u51FA\u8DE8\u4F1A\u8BDD\u6301\u7EED\u5931\u8D25\u7684\u987D\u56FA\u7EF4\u5EA6\u3002": "The trend archives one point per dsh session (.iterate/runs.json): it compares the latest session with the previous one on gate score, validation pass rate, findings and rounds, and flags dimensions that keep failing across sessions.",
++  "\u590D\u5236\u8D8B\u52BF\u6307\u4EE4": "Copy trend instruction",
++  \u6700\u65B0\u4F1A\u8BDD: "Latest session",
++  \u4FEE\u590D\u6570: "Fixes",
++  \u5BF9\u6BD4\u4E0A\u6B21: "vs previous",
++  "\u53EA\u6709\u4E00\u4E2A\u5F52\u6863\u4F1A\u8BDD\uFF0C\u6682\u65E0\u5BF9\u6BD4": "Only one archived session; nothing to compare yet",
++  \u56DE\u5F52: "Regressions",
++  \u987D\u56FA\u7EF4\u5EA6: "Sticky dimensions",
++  "\u8FDE\u7EED {a0} \u6B21\u672A\u901A\u8FC7": "failed {a0} runs in a row",
++  "\u95E8\u7981\u5F97\u5206\u8D8B\u52BF": "Gate score trend",
++  "\u95E8\u7981\u5F97\u5206\u8D8B\u52BF\uFF08\u6700\u8FD1 {a0} \u4E2A\u4F1A\u8BDD\uFF09": "Gate score trend (last {a0} sessions)",
++  \u4F1A\u8BDD\u8D8B\u52BF\u8868: "Session trend table",
++  "\u663E\u793A\u6700\u8FD1 {a0} / {a1}": "Showing latest {a0} / {a1}",
++  \u65F6\u95F4: "Time",
++  \u6A21\u5F0F: "Mode",
++  \u76EE\u6807: "Goal",
++  \u95E8\u7981: "Gate",
++  "\u590D\u5236\u79FB\u9664\u8BE5\u5F52\u6863\u4F1A\u8BDD\u7684\u6307\u4EE4": "Copy the instruction to remove this archived session",
++  \u79FB\u9664: "Remove"
+ };
+ var current = "zh";
+ var storage = null;
+@@ -3314,7 +3798,7 @@ function asRecord(value) {
+ function asList(value) {
+   return Array.isArray(value) ? value : [];
+ }
+-function str(value, fallback = "") {
++function str2(value, fallback = "") {
+   return typeof value === "string" ? value : fallback;
+ }
+ function count(value) {
+@@ -3326,7 +3810,7 @@ function optionalNumber(value) {
+   return Number.isFinite(n) ? n : null;
+ }
+ function coerceFenceSeverity(value) {
+-  const s = str(value).toLowerCase();
++  const s = str2(value).toLowerCase();
+   return SEVERITY_ORDER3.includes(s) ? s : "low";
+ }
+ function severityRank(severity) {
+@@ -3335,8 +3819,8 @@ function severityRank(severity) {
+ function normalizeFinding(value) {
+   const f = asRecord(value);
+   if (f === null) return null;
+-  const summary = str(f.summary);
+-  const file = str(f.file);
++  const summary = str2(f.summary);
++  const file = str2(f.file);
+   if (summary === "" && file === "") return null;
+   const line = optionalNumber(f.line);
+   return {
+@@ -3349,7 +3833,7 @@ function normalizeFinding(value) {
+ function normalizeFenceGate(value) {
+   const g = asRecord(value);
+   if (g === null) return null;
+-  const status = str(g.overallStatus);
++  const status = str2(g.overallStatus);
+   const score = optionalNumber(g.overallScore);
+   const dimensions = asList(g.dimensions);
+   const totalChecks = optionalNumber(g.totalChecks);
+@@ -3365,9 +3849,9 @@ function normalizeFenceGate(value) {
+     passedChecks: passedChecks === null ? null : Math.floor(passedChecks),
+     failReason: typeof g.failReason === "string" && g.failReason !== "" ? g.failReason : null,
+     dimensions: dimensions.map((value2) => asRecord(value2)).filter((d) => d !== null).map((d) => ({
+-      dimension: str(d.dimension),
++      dimension: str2(d.dimension),
+       score: optionalNumber(d.score),
+-      status: str(d.status),
++      status: str2(d.status),
+       findings: count(d.findingsCount),
+       fixed: count(d.fixedCount)
+     })).filter((d) => d.dimension !== "")
+@@ -3377,7 +3861,7 @@ function normalizeFenceRunReport(value) {
+   const o = asRecord(value);
+   if (o === null) return null;
+   const findings = asList(o.findings);
+-  const tagged = str(o.$schema) === RUN_REPORT_SCHEMA;
++  const tagged = str2(o.$schema) === RUN_REPORT_SCHEMA;
+   const shaped = Array.isArray(o.findings) && (Array.isArray(o.convergence) || asRecord(o.severityCounts) !== null);
+   if (!tagged && !shaped) return null;
+   const normalized = findings.map((f) => normalizeFinding(f)).filter((f) => f !== null).sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
+@@ -3395,9 +3879,9 @@ function normalizeFenceRunReport(value) {
+   const defense = asRecord(o.defenseEvents);
+   const defenseCounts = asRecord(defense?.counts);
+   return {
+-    project: str(o.project),
+-    goal: str(o.goal),
+-    mode: str(o.mode),
++    project: str2(o.project),
++    goal: str2(o.goal),
++    mode: str2(o.mode),
+     taskMode: typeof o.taskMode === "string" && o.taskMode !== "" ? o.taskMode : null,
+     round: count(o.round),
+     maxRounds: count(o.maxRounds),
+@@ -3917,7 +4401,7 @@ function openObservatory(detail) {
+     return false;
+   }
+ }
+-var LABELS = {
++var LABELS2 = {
+   "iterate.open-panel": { zh: "\u6253\u5F00 iterate \u8D28\u91CF\u6307\u6325\u4E2D\u5FC3", en: "Open iterate command center" },
+   "iterate.preflight": { zh: "\u590D\u5236\u5F00\u8DD1\u9884\u68C0\u6307\u4EE4", en: "Copy preflight instruction" },
+   "iterate.dry-run": { zh: "\u590D\u5236 dry-run \u5BA1\u67E5\u6307\u4EE4", en: "Copy dry-run review instruction" },
+@@ -3927,7 +4411,7 @@ var LABELS = {
+   "iterate.review-dir": { zh: "\u590D\u5236\u300C\u4EC5\u5BA1\u67E5\u6B64\u76EE\u5F55\u300D\u6307\u4EE4", en: 'Copy "review this directory only" instruction' }
+ };
+ function pick(id, lang) {
+-  const entry = LABELS[id];
++  const entry = LABELS2[id];
+   if (!entry) return id;
+   return lang === "zh" ? entry.zh : entry.en;
+ }
+@@ -4118,15 +4602,15 @@ function parseRunBaseline(raw) {
+   };
+ }
+ function compareRuns(baseline, current3) {
+-  const num = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
++  const num2 = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
+   const rows = [
+-    { key: "rounds", baseline: num(baseline.rounds), current: num(current3.rounds), higherIsBetter: null },
+-    { key: "findings", baseline: num(baseline.findings), current: num(current3.findings), higherIsBetter: false },
+-    { key: "criticalHigh", baseline: num(baseline.criticalHigh), current: num(current3.criticalHigh), higherIsBetter: false },
+-    { key: "fixed", baseline: num(baseline.fixed), current: num(current3.fixed), higherIsBetter: true },
+-    { key: "failedFixes", baseline: num(baseline.failedFixes), current: num(current3.failedFixes), higherIsBetter: false },
+-    { key: "validationPassRate", baseline: num(baseline.validationPassRate), current: num(current3.validationPassRate), higherIsBetter: true },
+-    { key: "qualityGateScore", baseline: num(baseline.qualityGateScore), current: num(current3.qualityGateScore), higherIsBetter: true }
++    { key: "rounds", baseline: num2(baseline.rounds), current: num2(current3.rounds), higherIsBetter: null },
++    { key: "findings", baseline: num2(baseline.findings), current: num2(current3.findings), higherIsBetter: false },
++    { key: "criticalHigh", baseline: num2(baseline.criticalHigh), current: num2(current3.criticalHigh), higherIsBetter: false },
++    { key: "fixed", baseline: num2(baseline.fixed), current: num2(current3.fixed), higherIsBetter: true },
++    { key: "failedFixes", baseline: num2(baseline.failedFixes), current: num2(current3.failedFixes), higherIsBetter: false },
++    { key: "validationPassRate", baseline: num2(baseline.validationPassRate), current: num2(current3.validationPassRate), higherIsBetter: true },
++    { key: "qualityGateScore", baseline: num2(baseline.qualityGateScore), current: num2(current3.qualityGateScore), higherIsBetter: true }
+   ];
+   return rows;
+ }
+@@ -5545,10 +6029,10 @@ function VerdictBanner(props) {
+   const verdict = props.verdict;
+   if (!verdict) return null;
+   const ok = verdict.verdict === "approved";
+-  const item = (num, unit) => React3.createElement(
++  const item = (num2, unit) => React3.createElement(
+     "span",
+     { className: "iterate-verdict-item" },
+-    React3.createElement("b", {}, String(num)),
++    React3.createElement("b", {}, String(num2)),
+     ` ${unit}`
+   );
+   const phrase = (text) => React3.createElement("span", { className: "iterate-verdict-item" }, text);
+@@ -5995,7 +6479,9 @@ var OBS_TABS = [
+   { key: "f9", label: { zh: "\u7ECF\u9A8C\u94F6\u884C", en: "Experience bank" }, hotkey: "9" },
+   { key: "f10", label: { zh: "\u9632\u5FA1\u4E8B\u4EF6", en: "Defense events" }, hotkey: "0" },
+   // v3.12: pre-run readiness checklist (validation/git/dirty-tree/stale-gate/checkpoint)
+-  { key: "f11", label: { zh: "\u5F00\u8DD1\u9884\u68C0", en: "Preflight" }, hotkey: "" }
++  { key: "f11", label: { zh: "\u5F00\u8DD1\u9884\u68C0", en: "Preflight" }, hotkey: "" },
++  // v3.23: cross-session quality trend (archive in `.iterate/runs.json`)
++  { key: "f12", label: { zh: "\u8DE8\u4F1A\u8BDD\u8D8B\u52BF", en: "Session trend" }, hotkey: "" }
+ ];
+ var OBS_HOTKEY_TABS = {
+   1: "f1",
+@@ -6044,9 +6530,9 @@ var RUN_COMPARE_METRIC_LABELS = {
+ function formatObsLiveTime(ts) {
+   if (!ts) return "";
+   let date = null;
+-  const num = Number(ts);
+-  if (typeof ts === "string" && ts !== "" && !Number.isNaN(num) && /^\d+$/.test(ts)) {
+-    date = new Date(num);
++  const num2 = Number(ts);
++  if (typeof ts === "string" && ts !== "" && !Number.isNaN(num2) && /^\d+$/.test(ts)) {
++    date = new Date(num2);
+   } else {
+     const d = new Date(ts);
+     date = Number.isNaN(d.getTime()) ? null : d;
+@@ -6079,6 +6565,11 @@ function latestPreflight(session) {
+   if (!session) return null;
+   return scanSessionForPreflight(session);
+ }
++function latestTrend(session) {
++  if (!session) return null;
++  const raw = scanSessionForTrend(session);
++  return raw ? normalizeTrendSummary(raw) : null;
++}
+ function buildObsFixInstruction(f) {
+   return buildFixInstruction(f);
+ }
+@@ -6092,6 +6583,7 @@ function ObservatoryPanel(props) {
+   const experienceBank = latestExperienceBank(session);
+   const defenseEvents = latestDefenseEvents(session);
+   const preflight = latestPreflight(session);
++  const trend = latestTrend(session);
+   const sessionDiffs = React3.useMemo(() => collectSessionDiffs(session), [session]);
+   const validationOutputs = React3.useMemo(() => mapValidationOutputsByCommand(session), [session]);
+   const [open, setOpen] = React3.useState(false);
+@@ -7140,7 +7632,7 @@ ${output.stderr}` : ""
+     const hasGate = gate !== null && Boolean(gate.overallStatus || gate.overallScore != null || dims.length > 0);
+     const status = gate && gate.overallStatus ? String(gate.overallStatus) : "pending";
+     const statusLabel = status === "pass" ? "PASS" : status === "fail" ? "FAIL" : "PENDING";
+-    const num = (v) => Number(v != null ? v : 0);
++    const num2 = (v) => Number(v != null ? v : 0);
+     const pulled = toolCalledInSession(session, "iterate_quality_gate");
+     const headerBar = React3.createElement(
+       "div",
+@@ -7240,7 +7732,7 @@ ${output.stderr}` : ""
+           React3.createElement(
+             "span",
+             { className: "iterate-obs-head-meta" },
+-            tf(`\u6574\u4F53\u8BC4\u5206 {a0} \xB7 \u9A8C\u8BC1 {a1}/{a2} \xB7 \u901A\u8FC7\u7387 {a3}%`, { a0: num(gate && gate.overallScore), a1: num(gate && gate.passedChecks), a2: num(gate && gate.totalChecks), a3: num(gate && gate.verificationPassRate) })
++            tf(`\u6574\u4F53\u8BC4\u5206 {a0} \xB7 \u9A8C\u8BC1 {a1}/{a2} \xB7 \u901A\u8FC7\u7387 {a3}%`, { a0: num2(gate && gate.overallScore), a1: num2(gate && gate.passedChecks), a2: num2(gate && gate.totalChecks), a3: num2(gate && gate.verificationPassRate) })
+           )
+         ),
+         React3.createElement(
+@@ -7253,7 +7745,7 @@ ${output.stderr}` : ""
+               (d, i) => React3.createElement(
+                 "span",
+                 { key: `gdim-${i}`, className: "iterate-obs-chip" },
+-                tf(`{a0} \xB7 \u6536\u655B {a1}% \xB7 \u8BC4\u5206 {a2}`, { a0: String(d.dimension || "?"), a1: num(d.convergenceRate), a2: num(d.score) })
++                tf(`{a0} \xB7 \u6536\u655B {a1}% \xB7 \u8BC4\u5206 {a2}`, { a0: String(d.dimension || "?"), a1: num2(d.convergenceRate), a2: num2(d.score) })
+               )
+             )
+           ) : null,
+@@ -7261,7 +7753,7 @@ ${output.stderr}` : ""
+             "div",
+             { className: "iterate-obs-bar", style: { flexWrap: "wrap" } },
+             ...dims.map((d, i) => {
+-              const fill = Math.min(100, Math.max(0, num(d.score)));
++              const fill = Math.min(100, Math.max(0, num2(d.score)));
+               return React3.createElement(
+                 "div",
+                 { key: `gbar-${i}`, className: "iterate-dim-score" },
+@@ -7275,7 +7767,7 @@ ${output.stderr}` : ""
+                     style: { width: `${fill}%` }
+                   })
+                 ),
+-                React3.createElement("span", {}, tf(`\u8BC4\u5206 {a0} \xB7 \u53D1\u73B0 {a1} \xB7 \u5DF2\u4FEE\u590D {a2}`, { a0: num(d.score), a1: num(d.findingsCount), a2: num(d.fixedCount) }))
++                React3.createElement("span", {}, tf(`\u8BC4\u5206 {a0} \xB7 \u53D1\u73B0 {a1} \xB7 \u5DF2\u4FEE\u590D {a2}`, { a0: num2(d.score), a1: num2(d.findingsCount), a2: num2(d.fixedCount) }))
+               );
+             })
+           ),
+@@ -7661,8 +8153,8 @@ ${output.stderr}` : ""
+         detail: (d) => {
+           const n = d.changedFiles;
+           if (n === null || n === void 0) return t("\u672A\u63D0\u4EA4\u6539\u52A8\uFF1A\u672A\u77E5");
+-          const num = Number(n);
+-          return num > 0 ? tf("{a0} \u4E2A\u672A\u63D0\u4EA4/\u672A\u8DDF\u8E2A\u6587\u4EF6 \u2014\u2014 \u5EFA\u8BAE\u5148 commit \u6216 stash", { a0: num }) : t("\u5DE5\u4F5C\u533A\u5E72\u51C0");
++          const num2 = Number(n);
++          return num2 > 0 ? tf("{a0} \u4E2A\u672A\u63D0\u4EA4/\u672A\u8DDF\u8E2A\u6587\u4EF6 \u2014\u2014 \u5EFA\u8BAE\u5148 commit \u6216 stash", { a0: num2 }) : t("\u5DE5\u4F5C\u533A\u5E72\u51C0");
+         }
+       },
+       "stale-gate": {
+@@ -7823,6 +8315,296 @@ ${output.stderr}` : ""
+     }
+     return React3.createElement("div", {}, filterBar, ...rows);
+   };
++  const renderSessionTrend = () => {
++    const trendInstruction = buildTrendListInstruction();
++    const recordInstruction = buildTrendRecordInstruction();
++    const summary = trend;
++    const pulled = toolCalledInSession(session, "iterate_trend");
++    const signedText = (n) => n > 0 ? `+${n}` : n < 0 ? `\u2212${Math.abs(n)}` : "0";
++    const regressionMetrics = new Set((summary ? summary.regressions : []).map((d) => d.metric));
++    const headerBar = React3.createElement(
++      "div",
++      {
++        className: "iterate-obs-bar",
++        style: { marginBottom: 8, flexWrap: "wrap", gap: 6 }
++      },
++      React3.createElement("b", {}, t("\u8DE8\u4F1A\u8BDD\u8D28\u91CF\u8D8B\u52BF")),
++      summary && summary.count > 0 ? React3.createElement("span", { className: "iterate-obs-badge" }, tf("{a0} \u4E2A\u4F1A\u8BDD", { a0: summary.count })) : null,
++      React3.createElement("button", {
++        className: "iterate-btn",
++        "data-primary": "",
++        "data-copied": copiedKey === "trend-refresh" ? "" : void 0,
++        onClick: () => copyInstruction("trend-refresh", trendInstruction),
++        title: t("\u590D\u5236 iterate_trend list \u6307\u4EE4\uFF08\u542B JSON \u53C2\u6570\uFF09")
++      }, copiedKey === "trend-refresh" ? t("\u5DF2\u590D\u5236") : t("\u5237\u65B0\u8D8B\u52BF")),
++      React3.createElement("button", {
++        className: "iterate-btn",
++        "data-copied": copiedKey === "trend-record" ? "" : void 0,
++        onClick: () => copyInstruction("trend-record", recordInstruction),
++        title: t("\u590D\u5236 iterate_trend record \u6307\u4EE4\uFF0C\u628A\u5F53\u524D\u8FD0\u884C\u5F52\u6863\u4E3A\u4E00\u4E2A\u8D8B\u52BF\u70B9")
++      }, copiedKey === "trend-record" ? t("\u5DF2\u590D\u5236") : t("\u5F52\u6863\u5F53\u524D\u8FD0\u884C")),
++      summary && summary.count > 0 ? React3.createElement("button", {
++        className: "iterate-btn",
++        "data-copied": copiedKey === "trend-md" ? "" : void 0,
++        onClick: () => copyInstruction("trend-md", renderTrendMarkdown(summary, getLang())),
++        title: t("\u590D\u5236\u8D8B\u52BF Markdown \u8868\u683C\uFF08\u53EF\u7C98\u8D34\u8FDB PR / issue\uFF09")
++      }, copiedKey === "trend-md" ? t("\u5DF2\u590D\u5236") : t("\u590D\u5236 Markdown")) : null
++    );
++    if (!summary || summary.count === 0 || !summary.latest) {
++      return React3.createElement(
++        "div",
++        {},
++        headerBar,
++        React3.createElement(
++          "div",
++          { className: "iterate-obs-block" },
++          React3.createElement(
++            "div",
++            { className: "iterate-obs-block-head" },
++            React3.createElement("span", {}, t("\u8DE8\u4F1A\u8BDD\u8D8B\u52BF\u5F52\u6863")),
++            React3.createElement("span", { className: "iterate-obs-badge" }, "v3.23")
++          ),
++          React3.createElement(
++            "div",
++            { className: "iterate-obs-block-body" },
++            React3.createElement(
++              "div",
++              { className: "iterate-obs-msg" },
++              // Gap #4: separate "pulled and empty" from "never pulled".
++              diskEmptyStateText(pulled, t("\u8DE8\u4F1A\u8BDD\u8D8B\u52BF\u5F52\u6863"), getLang())
++            ),
++            React3.createElement(
++              "div",
++              { className: "iterate-obs-msg", style: { marginTop: 6 } },
++              t("\u6BCF\u4E2A dsh \u4F1A\u8BDD\u5728 iterate_transcript capture \u540E\u4F1A\u81EA\u52A8\u5F52\u6863\u4E00\u4E2A\u70B9\uFF1B\u5148\u8DD1\u4E00\u8F6E\u518D\u770B\u8D8B\u52BF\u3002")
++            ),
++            React3.createElement(
++              "div",
++              { className: "iterate-obs-msg", style: { marginTop: 6 } },
++              t("\u8D8B\u52BF\u6309 dsh \u4F1A\u8BDD\u5F52\u6863\uFF08.iterate/runs.json\uFF09\uFF0C\u5BF9\u6BD4\u6700\u65B0\u4E0E\u4E0A\u4E00\u6B21\u4F1A\u8BDD\u7684\u95E8\u7981\u5F97\u5206\u3001\u9A8C\u8BC1\u901A\u8FC7\u7387\u3001\u53D1\u73B0\u6570\u4E0E\u8F6E\u6B21\uFF0C\u5E76\u6807\u51FA\u8DE8\u4F1A\u8BDD\u6301\u7EED\u5931\u8D25\u7684\u987D\u56FA\u7EF4\u5EA6\u3002")
++            ),
++            React3.createElement(
++              "div",
++              { className: "iterate-obs-bar", style: { marginTop: 8 } },
++              React3.createElement("button", {
++                className: "iterate-btn",
++                "data-copied": copiedKey === "trend-refresh-instr" ? "" : void 0,
++                onClick: () => copyInstruction("trend-refresh-instr", trendInstruction),
++                title: t("\u590D\u5236\u8D8B\u52BF\u6307\u4EE4")
++              }, copiedKey === "trend-refresh-instr" ? t("\u5DF2\u590D\u5236") : t("\u590D\u5236\u8D8B\u52BF\u6307\u4EE4"))
++            )
++          )
++        )
++      );
++    }
++    const latest = summary.latest;
++    const gateLabel = latest.gate.status ? latest.gate.status.toUpperCase() : "\u2014";
++    const gateTone2 = latest.gate.status === "pass" ? "pass" : latest.gate.status === "fail" ? "fail" : "pending";
++    const latestBlock = React3.createElement(
++      "div",
++      { className: "iterate-obs-block" },
++      React3.createElement(
++        "div",
++        { className: "iterate-obs-block-head" },
++        React3.createElement("span", {}, t("\u6700\u65B0\u4F1A\u8BDD")),
++        React3.createElement(
++          "span",
++          { className: "iterate-gate", "data-status": gateTone2 },
++          `${gateLabel}${latest.gate.score !== null ? ` ${latest.gate.score}` : ""}`
++        )
++      ),
++      React3.createElement(
++        "div",
++        { className: "iterate-obs-block-body" },
++        React3.createElement(
++          "div",
++          { className: "iterate-obs-msg" },
++          `${formatObsLiveTime(latest.recordedAt)} \xB7 ${latest.mode ?? "\u2014"} \xB7 ${t("\u8F6E\u6B21")} ${latest.round}/${latest.maxRounds || "\u2014"}`
++        ),
++        React3.createElement(
++          "div",
++          { className: "iterate-obs-msg", style: { marginTop: 4 } },
++          `${t("\u53D1\u73B0")} ${latest.findings.total} (critical ${latest.findings.critical}) \xB7 ${t("\u4FEE\u590D\u6570")} ${latest.fixedCount} \xB7 ${t("\u9A8C\u8BC1\u901A\u8FC7\u7387")} ${latest.gate.verificationPassRate !== null ? `${latest.gate.verificationPassRate}%` : "\u2014"}`
++        ),
++        React3.createElement(
++          "div",
++          { className: "iterate-obs-bar", style: { marginTop: 8, flexWrap: "wrap", gap: 6 } },
++          React3.createElement("span", { className: "iterate-obs-msg" }, t("\u5BF9\u6BD4\u4E0A\u6B21")),
++          ...summary.deltas.length > 0 ? summary.deltas.map((d) => React3.createElement("span", {
++            key: `delta-${d.metric}`,
++            className: "iterate-obs-chip",
++            "data-status": regressionMetrics.has(d.metric) ? "fail" : "pass"
++          }, `${trendMetricLabel(d.metric, getLang())} ${signedText(d.delta)}`)) : [React3.createElement(
++            "span",
++            { key: "delta-none", className: "iterate-obs-msg" },
++            t("\u53EA\u6709\u4E00\u4E2A\u5F52\u6863\u4F1A\u8BDD\uFF0C\u6682\u65E0\u5BF9\u6BD4")
++          )]
++        )
++      )
++    );
++    const regressionsBlock = summary.regressions.length > 0 ? React3.createElement(
++      "div",
++      { className: "iterate-obs-block" },
++      React3.createElement(
++        "div",
++        { className: "iterate-obs-block-head" },
++        React3.createElement("span", {}, t("\u56DE\u5F52")),
++        React3.createElement(
++          "span",
++          { className: "iterate-obs-badge", "data-status": "fail" },
++          `${summary.regressions.length}`
++        )
++      ),
++      React3.createElement(
++        "div",
++        { className: "iterate-obs-block-body" },
++        ...summary.regressions.map((d) => React3.createElement(
++          "div",
++          { key: `reg-${d.metric}`, className: "iterate-obs-row", "data-status": "fail" },
++          React3.createElement(
++            "span",
++            { className: "iterate-obs-chip", "data-status": "fail" },
++            trendMetricLabel(d.metric, getLang())
++          ),
++          React3.createElement("span", { className: "iterate-obs-msg" }, signedText(d.delta))
++        ))
++      )
++    ) : null;
++    const stickyBlock = summary.weakDimensions.length > 0 ? React3.createElement(
++      "div",
++      { className: "iterate-obs-block" },
++      React3.createElement(
++        "div",
++        { className: "iterate-obs-block-head" },
++        React3.createElement("span", {}, t("\u987D\u56FA\u7EF4\u5EA6")),
++        React3.createElement("span", { className: "iterate-obs-badge" }, `${summary.weakDimensions.length}`)
++      ),
++      React3.createElement(
++        "div",
++        { className: "iterate-obs-block-body" },
++        ...summary.weakDimensions.map((d) => React3.createElement(
++          "div",
++          { key: `sticky-${d.dimension}`, className: "iterate-obs-row" },
++          React3.createElement(
++            "span",
++            { className: "iterate-obs-chip", "data-status": d.status === "fail" ? "fail" : d.status === "warn" ? "pass" : void 0 },
++            d.status.toUpperCase()
++          ),
++          React3.createElement("span", { className: "iterate-obs-msg" }, d.dimension),
++          React3.createElement("span", { className: "iterate-obs-head-meta" }, `${d.score}`),
++          React3.createElement("span", { className: "iterate-obs-msg" }, tf("\u8FDE\u7EED {a0} \u6B21\u672A\u901A\u8FC7", { a0: d.streak }))
++        ))
++      )
++    ) : null;
++    const scores = summary.series.gateScores;
++    const sparkBlock = scores.some((s) => s !== null) ? React3.createElement(
++      "div",
++      { className: "iterate-obs-block" },
++      React3.createElement(
++        "div",
++        { className: "iterate-obs-block-head" },
++        React3.createElement("span", {}, t("\u95E8\u7981\u5F97\u5206\u8D8B\u52BF")),
++        React3.createElement("span", { className: "iterate-obs-head-meta" }, `${scores.length}`)
++      ),
++      React3.createElement(
++        "div",
++        { className: "iterate-obs-block-body" },
++        React3.createElement("div", {
++          className: "iterate-trend",
++          role: "img",
++          "aria-label": tf("\u95E8\u7981\u5F97\u5206\u8D8B\u52BF\uFF08\u6700\u8FD1 {a0} \u4E2A\u4F1A\u8BDD\uFF09", { a0: scores.length })
++        }, ...scores.map((s, i) => React3.createElement("div", {
++          key: `score-${i}`,
++          className: "iterate-trend-bar",
++          "data-hot": s !== null && s < 60 ? "" : void 0,
++          title: `gate ${s === null ? "\u2014" : s}`,
++          style: { height: `${Math.max(4, Math.round((s ?? 0) / 100 * 24))}px` }
++        })))
++      )
++    ) : null;
++    const rowRuns = summary.runs.slice(0, 12);
++    const th = (label) => React3.createElement("th", {}, label);
++    const runsTable = React3.createElement(
++      "div",
++      { className: "iterate-obs-block" },
++      React3.createElement(
++        "div",
++        { className: "iterate-obs-block-head" },
++        React3.createElement("span", {}, t("\u4F1A\u8BDD\u8D8B\u52BF\u8868")),
++        React3.createElement("span", { className: "iterate-obs-head-meta" }, tf("\u663E\u793A\u6700\u8FD1 {a0} / {a1}", { a0: rowRuns.length, a1: summary.count }))
++      ),
++      React3.createElement(
++        "div",
++        { className: "iterate-obs-block-body", style: { overflowX: "auto" } },
++        React3.createElement(
++          "table",
++          { className: "iterate-obs-table" },
++          React3.createElement(
++            "thead",
++            {},
++            React3.createElement(
++              "tr",
++              {},
++              th(t("\u65F6\u95F4")),
++              th(t("\u6A21\u5F0F")),
++              th(t("\u76EE\u6807")),
++              th(t("\u8F6E\u6B21")),
++              th(t("\u53D1\u73B0")),
++              th(t("\u4FEE\u590D\u6570")),
++              th(t("\u95E8\u7981")),
++              th(t("\u9A8C\u8BC1\u901A\u8FC7\u7387")),
++              th("")
++            )
++          ),
++          React3.createElement(
++            "tbody",
++            {},
++            ...rowRuns.map((run) => {
++              const gate = run.gate.status ? `${run.gate.status.toUpperCase()}${run.gate.score !== null ? ` ${run.gate.score}` : ""}` : "\u2014";
++              const removeKey = `trend-rm-${run.runId}`;
++              return React3.createElement(
++                "tr",
++                { key: run.runId },
++                React3.createElement("td", {}, formatObsLiveTime(run.recordedAt)),
++                React3.createElement("td", {}, run.mode ?? "\u2014"),
++                React3.createElement(
++                  "td",
++                  { title: run.goal },
++                  run.goal ? run.goal.length > 40 ? `${run.goal.slice(0, 40)}\u2026` : run.goal : "\u2014"
++                ),
++                React3.createElement("td", {}, String(run.round)),
++                React3.createElement("td", {}, `${run.findings.total}/${run.findings.critical}`),
++                React3.createElement("td", {}, String(run.fixedCount)),
++                React3.createElement("td", {}, gate),
++                React3.createElement("td", {}, run.gate.verificationPassRate !== null ? `${run.gate.verificationPassRate}%` : "\u2014"),
++                React3.createElement(
++                  "td",
++                  {},
++                  React3.createElement("button", {
++                    className: "iterate-btn",
++                    "data-ghost": "",
++                    "data-copied": copiedKey === removeKey ? "" : void 0,
++                    title: t("\u590D\u5236\u79FB\u9664\u8BE5\u5F52\u6863\u4F1A\u8BDD\u7684\u6307\u4EE4"),
++                    onClick: () => copyInstruction(removeKey, buildTrendRemoveInstruction(run.runId))
++                  }, copiedKey === removeKey ? t("\u5DF2\u590D\u5236") : t("\u79FB\u9664"))
++                )
++              );
++            })
++          )
++        )
++      )
++    );
++    return React3.createElement(
++      "div",
++      {},
++      headerBar,
++      latestBlock,
++      regressionsBlock,
++      stickyBlock,
++      sparkBlock,
++      runsTable
++    );
++  };
+   const renderBody = () => {
+     switch (tab) {
+       case "live":
+@@ -7850,6 +8632,8 @@ ${output.stderr}` : ""
+         return renderDefenseEvents();
+       case "f11":
+         return renderPreflight();
++      case "f12":
++        return renderSessionTrend();
+       default:
+         return null;
+     }
+diff --git a/harness/iterate-plugin/lib/parse.js b/harness/iterate-plugin/lib/parse.js
+index cf52a954..b1f2af2a 100644
+--- a/harness/iterate-plugin/lib/parse.js
++++ b/harness/iterate-plugin/lib/parse.js
+@@ -1469,6 +1469,97 @@ export function scanSessionForPreflight(session) {
+   return loose ? normalizePreflightReport(loose) : null
+ }
+ 
++// ─── Cross-session trend detection (F12) ─────────────────────────────────────
++
++/** Operations the `iterate_trend` tool accepts (must match the tool schema). */
++const TREND_OPERATIONS = ['list', 'record', 'remove', 'clear']
++
++/**
++ * Check whether `obj` is a computed trend summary (`iterate-trend/1`).
++ * Discriminator: a `runs` array plus either the schema marker or a numeric
++ * `count` — enough to distinguish it from a transcript (which also has arrays)
++ * without trusting any derived field.
++ *
++ * @param {unknown} obj
++ * @returns {boolean}
++ */
++export function isTrendSummary(obj) {
++  if (!obj || typeof obj !== 'object') return false
++  const o = /** @type {Record<string, unknown>} */ (obj)
++  return (
++    Array.isArray(safeGet(o, 'runs')) &&
++    (safeGet(o, 'schema') === 'iterate-trend/1' || typeof safeGet(o, 'count') === 'number')
++  )
++}
++
++/**
++ * Check whether `obj` is an `iterate_trend` tool result wrapper
++ * (`{operation, count, summary, markdown}`).
++ *
++ * @param {unknown} obj
++ * @returns {boolean}
++ */
++export function isTrendResult(obj) {
++  if (!obj || typeof obj !== 'object') return false
++  const o = /** @type {Record<string, unknown>} */ (obj)
++  const op = safeGet(o, 'operation')
++  if (typeof op !== 'string' || TREND_OPERATIONS.indexOf(op) < 0) return false
++  const summary = safeGet(o, 'summary')
++  if (summary && typeof summary === 'object') return true
++  return typeof safeGet(o, 'markdown') === 'string' || typeof safeGet(o, 'error') === 'string'
++}
++
++/** Deep-find the first trend summary or `iterate_trend` result inside `obj`. */
++function findTrendInObject(obj) {
++  return (
++    findFirstInObject(obj, (o) => isTrendSummary(o)) ||
++    findFirstInObject(obj, (o) => isTrendResult(o))
++  )
++}
++
++/**
++ * Extract the summary object from a raw summary, an `iterate_trend` tool
++ * wrapper, or a string-encoded node. Returns the summary-shaped object
++ * (possibly empty) or null when the node carries none. The client normalizes
++ * the result through the shared trend model, so no derived field is trusted
++ * here.
++ *
++ * @param {unknown} node
++ * @returns {Record<string, unknown> | null}
++ */
++export function extractTrendSummary(node) {
++  if (!node || typeof node !== 'object') return null
++  const o = /** @type {Record<string, unknown>} */ (node)
++  const summary = safeGet(o, 'summary')
++  if (summary && typeof summary === 'object' && Array.isArray(safeGet(summary, 'runs'))) {
++    return /** @type {Record<string, unknown>} */ (summary)
++  }
++  if (Array.isArray(safeGet(o, 'runs'))) return o
++  return null
++}
++
++/**
++ * Scan a session snapshot for the latest `iterate_trend` summary (or the
++ * `trend` field embedded in a capture / report result). Returns the raw
++ * summary object; the F12 panel normalizes it through `normalizeTrendSummary`
++ * so the render can never disagree with the tool.
++ *
++ * @param {unknown} session
++ * @returns {Record<string, unknown> | null}
++ */
++export function scanSessionForTrend(session) {
++  const node = latestToolResultNode(session, 'iterate_trend', findTrendInObject)
++  if (node !== null) {
++    const found = findTrendInObject(node) ?? node
++    const summary = extractTrendSummary(found)
++    if (summary) return summary
++  }
++  // Fallback: a capture/report result embeds `trend`, or a restored snapshot
++  // carries the summary directly.
++  const loose = findTrendInObject(session)
++  return loose ? extractTrendSummary(loose) : null
++}
++
+ // ─── Run-summary / meta-review verdict detection ─────────────────────────────
+ 
+ /**
+@@ -2577,6 +2668,70 @@ export function buildDefenseEventsListInstruction() {
+   )
+ }
+ 
++/**
++ * `iterate_trend` list instruction (F12 empty state + header button). The
++ * archive lives at `.iterate/runs.json` and is written automatically by
++ * `iterate_transcript capture`; `list` reads it back with the newest 20 points.
++ *
++ * @returns {string}
++ */
++export function buildTrendListInstruction() {
++  return (
++    '请调用 `iterate_trend` 读取跨会话质量趋势（历史归档在 `.iterate/runs.json`，每个 dsh 会话一个点），并把完整返回结果回显到会话里：\n\n' +
++    '```json\n' +
++    `${JSON.stringify({ operation: 'list', limit: 20 }, null, 2)}\n` +
++    '```'
++  )
++}
++
++/**
++ * `iterate_trend` record instruction (F12 header button) — archive the current
++ * transcript + quality gate as one trend point (capture usually does this).
++ *
++ * @returns {string}
++ */
++export function buildTrendRecordInstruction() {
++  return (
++    '请调用 `iterate_trend` 把当前 transcript + 质量门禁归档为一个跨会话趋势点，并把返回结果回显到会话里：\n\n' +
++    '```json\n' +
++    `${JSON.stringify({ operation: 'record' }, null, 2)}\n` +
++    '```'
++  )
++}
++
++/**
++ * `iterate_trend` clear instruction (F12 header button) — reset the archive.
++ *
++ * @returns {string}
++ */
++export function buildTrendClearInstruction() {
++  return (
++    '请调用 `iterate_trend` 清空跨会话趋势归档（不可撤销，必要时先导出 Markdown）：\n\n' +
++    '```json\n' +
++    `${JSON.stringify({ operation: 'clear' }, null, 2)}\n` +
++    '```'
++  )
++}
++
++/**
++ * `iterate_trend` remove instruction for one archived run identity. An empty
++ * id degrades to a `list` call rather than `{operation:"remove",runId:""}`
++ * (which the tool would reject as a missing id).
++ *
++ * @param {unknown} runId
++ * @returns {string}
++ */
++export function buildTrendRemoveInstruction(runId) {
++  const id = typeof runId === 'string' ? runId.trim() : ''
++  const payload = id ? { operation: 'remove', runId: id } : { operation: 'list', limit: 20 }
++  return (
++    `请调用 \`iterate_trend\` 删除一条归档运行${id ? `（\`${id}\`）` : ''}，并把返回结果回显到会话里：\n\n` +
++    '```json\n' +
++    `${JSON.stringify(payload, null, 2)}\n` +
++    '```'
++  )
++}
++
+ /**
+  * Disk snapshot pull instruction (#4): the browser client has no filesystem
+  * access, so the only way to fill the panels from `.iterate/` is to ask the
+@@ -2592,7 +2747,7 @@ export function buildDiskSnapshotInstruction() {
+   DISK_SNAPSHOT_SOURCES.forEach((s, i) => {
+     lines.push(`${i + 1}. \`${s.tool}\`（${s.label}）：${JSON.stringify(s.args)}`)
+   })
+-  lines.push('回显后，观测台实时流 / F2 跨轮对比 / F5 断点 / F8 质量门禁 / F9 经验银行 / F10 防御事件会自动读取这些结果。')
++  lines.push('回显后，观测台实时流 / F2 跨轮对比 / F5 断点 / F8 质量门禁 / F9 经验银行 / F10 防御事件 / F12 跨会话趋势会自动读取这些结果。')
+   return lines.join('\n')
+ }
+ 
+@@ -2607,6 +2762,7 @@ export const DISK_SNAPSHOT_SOURCES = [
+   { tool: 'iterate_quality_gate', args: { operation: 'read' }, label: '质量门禁证书' },
+   { tool: 'iterate_experience', args: { operation: 'list' }, label: '经验银行' },
+   { tool: 'iterate_defense_events', args: { operation: 'list' }, label: '防御事件流' },
++  { tool: 'iterate_trend', args: { operation: 'list', limit: 20 }, label: '跨会话质量趋势' },
+   { tool: 'iterate_history', args: {}, label: '决策日志与修复注册表（跨轮/跨会话对比）' },
+ ]
+ 
+diff --git a/harness/iterate-plugin/scripts/client-digest.mjs b/harness/iterate-plugin/scripts/client-digest.mjs
+index d89e09ed..3bae2f5a 100644
+--- a/harness/iterate-plugin/scripts/client-digest.mjs
++++ b/harness/iterate-plugin/scripts/client-digest.mjs
+@@ -34,9 +34,10 @@ export const clientSourceFiles = (root) => {
+   }
+   // `lib/parse.js` is the pure client helper module; `src/report-render.ts` is
+   // the shared report renderer (imported by both the client bundle and the
+-  // server-side `iterate_report` tool). Both are inlined into `lib/client.js`,
+-  // so both must be part of the digest.
+-  return [...rels.sort(), 'lib/parse.js', 'src/report-render.ts']
++  // server-side `iterate_report` tool); `src/trend-model.ts` is the shared
++  // cross-session trend model (client F12 panel + `iterate_trend` tool). All
++  // three are inlined into `lib/client.js`, so all must be in the digest.
++  return [...rels.sort(), 'lib/parse.js', 'src/report-render.ts', 'src/trend-model.ts']
+ }
+ 
+ /** Marker the built bundle carries so tests can extract the recorded digest. */
+diff --git a/harness/iterate-plugin/src/client/i18n.ts b/harness/iterate-plugin/src/client/i18n.ts
+index aeaf4b2e..b2bab5c0 100644
+--- a/harness/iterate-plugin/src/client/i18n.ts
++++ b/harness/iterate-plugin/src/client/i18n.ts
+@@ -591,6 +591,40 @@ export const EN: Record<string, string> = {
+   复制输出: 'Copy output',
+   该命令没有产生输出: 'This command produced no output',
+   '{a0} 条可查看输出': '{a0} with viewable output',
++  // v3.23 — cross-session quality trend (F12)
++  '跨会话质量趋势': 'Cross-session quality trend',
++  '{a0} 个会话': '{a0} sessions',
++  '复制 iterate_trend list 指令（含 JSON 参数）':
++    'Copy the iterate_trend list instruction (with its JSON arguments)',
++  刷新趋势: 'Refresh trend',
++  '复制 iterate_trend record 指令，把当前运行归档为一个趋势点':
++    'Copy the iterate_trend record instruction to archive the current run as one trend point',
++  归档当前运行: 'Archive current run',
++  '复制趋势 Markdown 表格（可粘贴进 PR / issue）':
++    'Copy the trend Markdown table (paste into a PR / issue)',
++  '跨会话趋势归档': 'Cross-session trend archive',
++  '每个 dsh 会话在 iterate_transcript capture 后会自动归档一个点；先跑一轮再看趋势。':
++    'Each dsh session archives one point after iterate_transcript capture; finish a run first, then check the trend.',
++  '趋势按 dsh 会话归档（.iterate/runs.json），对比最新与上一次会话的门禁得分、验证通过率、发现数与轮次，并标出跨会话持续失败的顽固维度。':
++    'The trend archives one point per dsh session (.iterate/runs.json): it compares the latest session with the previous one on gate score, validation pass rate, findings and rounds, and flags dimensions that keep failing across sessions.',
++  '复制趋势指令': 'Copy trend instruction',
++  最新会话: 'Latest session',
++  修复数: 'Fixes',
++  对比上次: 'vs previous',
++  '只有一个归档会话，暂无对比': 'Only one archived session; nothing to compare yet',
++  回归: 'Regressions',
++  顽固维度: 'Sticky dimensions',
++  '连续 {a0} 次未通过': 'failed {a0} runs in a row',
++  '门禁得分趋势': 'Gate score trend',
++  '门禁得分趋势（最近 {a0} 个会话）': 'Gate score trend (last {a0} sessions)',
++  会话趋势表: 'Session trend table',
++  '显示最近 {a0} / {a1}': 'Showing latest {a0} / {a1}',
++  时间: 'Time',
++  模式: 'Mode',
++  目标: 'Goal',
++  门禁: 'Gate',
++  '复制移除该归档会话的指令': 'Copy the instruction to remove this archived session',
++  移除: 'Remove',
+ }
+ let current: Lang = 'zh'
+ let storage: LangStorage | null = null
+diff --git a/harness/iterate-plugin/src/client/index.ts b/harness/iterate-plugin/src/client/index.ts
+index a170e76b..bc211796 100644
+--- a/harness/iterate-plugin/src/client/index.ts
++++ b/harness/iterate-plugin/src/client/index.ts
+@@ -79,6 +79,10 @@ import {
+   scanSessionForDefenseEvents,
+   scanSessionForPreflight,
+   buildPreflightInstruction,
++  scanSessionForTrend,
++  buildTrendListInstruction,
++  buildTrendRecordInstruction,
++  buildTrendRemoveInstruction,
+   buildValidationApplyInstruction,
+   buildScopedReviewInstruction,
+   filterLiveEntries,
+@@ -130,6 +134,14 @@ import {
+   renderRunReportJson, // full normalized run model (CI dashboards / PR bots)
+   runReportFilename, // deterministic download filename
+ } from '../report-render.ts'
++// v3.23: cross-session quality trend model — shared verbatim with the server
++// `iterate_trend` tool so the F12 panel can never render a different trend.
++import {
++  normalizeTrendSummary, // recompute derived fields from the raw archive points
++  renderTrendMarkdown, // copy-to-clipboard table (same text as the tool)
++  trendMetricLabel, // localized delta metric names
++  type TrendSummary,
++} from '../trend-model.ts'
+ import {
+   configureLangStorage,
+   detectLang,
+@@ -2502,7 +2514,7 @@ function SettingsPanel(props: SlotProps) {
+ 
+ // ─── Runtime observatory panel (F1–F11) ─────────────────────────────────────
+ 
+-/** Tab id → label for the observatory's eleven panels. Live (real-time
++/** Tab id → label for the observatory's twelve panels. Live (real-time
+  *  activity stream) is first so it is the default view; F-panels follow.
+  *  Gap #14: labels carry the "Fn" number used everywhere else (README,
+  *  code comments, the copy instructions), so the docs and the UI line up. */
+@@ -2523,6 +2535,8 @@ const OBS_TABS = [
+   { key: 'f10', label: { zh: '防御事件', en: 'Defense events' }, hotkey: '0' },
+   // v3.12: pre-run readiness checklist (validation/git/dirty-tree/stale-gate/checkpoint)
+   { key: 'f11', label: { zh: '开跑预检', en: 'Preflight' }, hotkey: '' },
++  // v3.23: cross-session quality trend (archive in `.iterate/runs.json`)
++  { key: 'f12', label: { zh: '跨会话趋势', en: 'Session trend' }, hotkey: '' },
+ ] as const
+ 
+ /** Digit → tab id. `1-9` map to F1–F9, `0` to F10, `-` back to the live feed
+@@ -2628,6 +2642,18 @@ function latestPreflight(session: unknown): ObsPreflight | null {
+   return scanSessionForPreflight(session) as ObsPreflight | null
+ }
+ 
++/**
++ * Find the latest cross-session trend summary inside a session snapshot.
++ * The scanner returns the raw `summary` object; `normalizeTrendSummary`
++ * recomputes every derived field from the archived run points, matching the
++ * server tool exactly.
++ */
++function latestTrend(session: unknown): TrendSummary | null {
++  if (!session) return null
++  const raw = scanSessionForTrend(session)
++  return raw ? normalizeTrendSummary(raw) : null
++}
++
+ /** Build a human-pasteable `iterate_fix` instruction for one finding.
+  *  Gap #10: delegates to the shared builder so the payload always names the
+  *  four required `iterate_fix` params (file / content / finding / round) and
+@@ -2657,6 +2683,9 @@ function ObservatoryPanel(props: SlotProps) {
+   const experienceBank = latestExperienceBank(session)
+   const defenseEvents = latestDefenseEvents(session)
+   const preflight = latestPreflight(session)
++  // v3.23: cross-session quality trend (F12) scanned from `iterate_trend` /
++  // capture results echoed into the session stream.
++  const trend = latestTrend(session)
+   // v3.20: evidence scans — diffs of legacy fixes and validation command output.
+   const sessionDiffs = React.useMemo(() => collectSessionDiffs(session), [session])
+   const validationOutputs = React.useMemo(() => mapValidationOutputsByCommand(session), [session])
+@@ -4324,6 +4353,222 @@ function ObservatoryPanel(props: SlotProps) {
+     return React.createElement('div', {}, filterBar, ...rows)
+   }
+ 
++  // ── F12: Cross-session quality trend ──────────────────────────────────────
++  // v3.23: compares the latest archived session with the previous one. Before
++  // this panel the observatory could only show ONE run (capture overwrote
++  // `.iterate/transcript.json`), so a project could fall from gate 92 to 61
++  // while still looking green. The archive (`iterate_trend`) fixes that; this
++  // panel makes the comparison visible and paste-able.
++  const renderSessionTrend = () => {
++    const trendInstruction = buildTrendListInstruction()
++    const recordInstruction = buildTrendRecordInstruction()
++    const summary = trend
++    const pulled = toolCalledInSession(session, 'iterate_trend')
++    const signedText = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${Math.abs(n)}` : '0')
++    const regressionMetrics = new Set((summary ? summary.regressions : []).map((d) => d.metric))
++
++    const headerBar = React.createElement('div', {
++      className: 'iterate-obs-bar',
++      style: { marginBottom: 8, flexWrap: 'wrap', gap: 6 },
++    },
++      React.createElement('b', {}, t('跨会话质量趋势')),
++      summary && summary.count > 0
++        ? React.createElement('span', { className: 'iterate-obs-badge' }, tf('{a0} 个会话', { a0: summary.count }))
++        : null,
++      React.createElement('button', {
++        className: 'iterate-btn', 'data-primary': '', 'data-copied': copiedKey === 'trend-refresh' ? '' : undefined,
++        onClick: () => copyInstruction('trend-refresh', trendInstruction),
++        title: t('复制 iterate_trend list 指令（含 JSON 参数）'),
++      }, copiedKey === 'trend-refresh' ? t('已复制') : t('刷新趋势')),
++      React.createElement('button', {
++        className: 'iterate-btn', 'data-copied': copiedKey === 'trend-record' ? '' : undefined,
++        onClick: () => copyInstruction('trend-record', recordInstruction),
++        title: t('复制 iterate_trend record 指令，把当前运行归档为一个趋势点'),
++      }, copiedKey === 'trend-record' ? t('已复制') : t('归档当前运行')),
++      summary && summary.count > 0
++        ? React.createElement('button', {
++            className: 'iterate-btn', 'data-copied': copiedKey === 'trend-md' ? '' : undefined,
++            onClick: () => copyInstruction('trend-md', renderTrendMarkdown(summary, getLang())),
++            title: t('复制趋势 Markdown 表格（可粘贴进 PR / issue）'),
++          }, copiedKey === 'trend-md' ? t('已复制') : t('复制 Markdown'))
++        : null,
++    )
++
++    if (!summary || summary.count === 0 || !summary.latest) {
++      return React.createElement('div', {},
++        headerBar,
++        React.createElement('div', { className: 'iterate-obs-block' },
++          React.createElement('div', { className: 'iterate-obs-block-head' },
++            React.createElement('span', {}, t('跨会话趋势归档')),
++            React.createElement('span', { className: 'iterate-obs-badge' }, 'v3.23'),
++          ),
++          React.createElement('div', { className: 'iterate-obs-block-body' },
++            React.createElement('div', { className: 'iterate-obs-msg' },
++              // Gap #4: separate "pulled and empty" from "never pulled".
++              diskEmptyStateText(pulled, t('跨会话趋势归档'), getLang()),
++            ),
++            React.createElement('div', { className: 'iterate-obs-msg', style: { marginTop: 6 } },
++              t('每个 dsh 会话在 iterate_transcript capture 后会自动归档一个点；先跑一轮再看趋势。'),
++            ),
++            React.createElement('div', { className: 'iterate-obs-msg', style: { marginTop: 6 } },
++              t('趋势按 dsh 会话归档（.iterate/runs.json），对比最新与上一次会话的门禁得分、验证通过率、发现数与轮次，并标出跨会话持续失败的顽固维度。'),
++            ),
++            React.createElement('div', { className: 'iterate-obs-bar', style: { marginTop: 8 } },
++              React.createElement('button', {
++                className: 'iterate-btn', 'data-copied': copiedKey === 'trend-refresh-instr' ? '' : undefined,
++                onClick: () => copyInstruction('trend-refresh-instr', trendInstruction),
++                title: t('复制趋势指令'),
++              }, copiedKey === 'trend-refresh-instr' ? t('已复制') : t('复制趋势指令')),
++            ),
++          ),
++        ),
++      )
++    }
++
++    const latest = summary.latest
++    const gateLabel = latest.gate.status ? latest.gate.status.toUpperCase() : '—'
++    const gateTone = latest.gate.status === 'pass' ? 'pass' : latest.gate.status === 'fail' ? 'fail' : 'pending'
++
++    const latestBlock = React.createElement('div', { className: 'iterate-obs-block' },
++      React.createElement('div', { className: 'iterate-obs-block-head' },
++        React.createElement('span', {}, t('最新会话')),
++        React.createElement('span', { className: 'iterate-gate', 'data-status': gateTone },
++          `${gateLabel}${latest.gate.score !== null ? ` ${latest.gate.score}` : ''}`),
++      ),
++      React.createElement('div', { className: 'iterate-obs-block-body' },
++        React.createElement('div', { className: 'iterate-obs-msg' },
++          `${formatObsLiveTime(latest.recordedAt)} · ${latest.mode ?? '—'} · ${t('轮次')} ${latest.round}/${latest.maxRounds || '—'}`,
++        ),
++        React.createElement('div', { className: 'iterate-obs-msg', style: { marginTop: 4 } },
++          `${t('发现')} ${latest.findings.total} (critical ${latest.findings.critical}) · ${t('修复数')} ${latest.fixedCount} · ${t('验证通过率')} ${latest.gate.verificationPassRate !== null ? `${latest.gate.verificationPassRate}%` : '—'}`,
++        ),
++        React.createElement('div', { className: 'iterate-obs-bar', style: { marginTop: 8, flexWrap: 'wrap', gap: 6 } },
++          React.createElement('span', { className: 'iterate-obs-msg' }, t('对比上次')),
++          ...(summary.deltas.length > 0
++            ? summary.deltas.map((d) => React.createElement('span', {
++                key: `delta-${d.metric}`,
++                className: 'iterate-obs-chip',
++                'data-status': regressionMetrics.has(d.metric) ? 'fail' : 'pass',
++              }, `${trendMetricLabel(d.metric, getLang())} ${signedText(d.delta)}`))
++            : [React.createElement('span', { key: 'delta-none', className: 'iterate-obs-msg' },
++                t('只有一个归档会话，暂无对比'))]),
++        ),
++      ),
++    )
++
++    const regressionsBlock = summary.regressions.length > 0
++      ? React.createElement('div', { className: 'iterate-obs-block' },
++          React.createElement('div', { className: 'iterate-obs-block-head' },
++            React.createElement('span', {}, t('回归')),
++            React.createElement('span', { className: 'iterate-obs-badge', 'data-status': 'fail' },
++              `${summary.regressions.length}`),
++          ),
++          React.createElement('div', { className: 'iterate-obs-block-body' },
++            ...summary.regressions.map((d) => React.createElement('div', { key: `reg-${d.metric}`, className: 'iterate-obs-row', 'data-status': 'fail' },
++              React.createElement('span', { className: 'iterate-obs-chip', 'data-status': 'fail' },
++                trendMetricLabel(d.metric, getLang())),
++              React.createElement('span', { className: 'iterate-obs-msg' }, signedText(d.delta)),
++            )),
++          ),
++        )
++      : null
++
++    const stickyBlock = summary.weakDimensions.length > 0
++      ? React.createElement('div', { className: 'iterate-obs-block' },
++          React.createElement('div', { className: 'iterate-obs-block-head' },
++            React.createElement('span', {}, t('顽固维度')),
++            React.createElement('span', { className: 'iterate-obs-badge' }, `${summary.weakDimensions.length}`),
++          ),
++          React.createElement('div', { className: 'iterate-obs-block-body' },
++            ...summary.weakDimensions.map((d) => React.createElement('div', { key: `sticky-${d.dimension}`, className: 'iterate-obs-row' },
++              React.createElement('span', { className: 'iterate-obs-chip', 'data-status': d.status === 'fail' ? 'fail' : d.status === 'warn' ? 'pass' : undefined },
++                d.status.toUpperCase()),
++              React.createElement('span', { className: 'iterate-obs-msg' }, d.dimension),
++              React.createElement('span', { className: 'iterate-obs-head-meta' }, `${d.score}`),
++              React.createElement('span', { className: 'iterate-obs-msg' }, tf('连续 {a0} 次未通过', { a0: d.streak })),
++            )),
++          ),
++        )
++      : null
++
++    const scores = summary.series.gateScores
++    const sparkBlock = scores.some((s) => s !== null)
++      ? React.createElement('div', { className: 'iterate-obs-block' },
++          React.createElement('div', { className: 'iterate-obs-block-head' },
++            React.createElement('span', {}, t('门禁得分趋势')),
++            React.createElement('span', { className: 'iterate-obs-head-meta' }, `${scores.length}`),
++          ),
++          React.createElement('div', { className: 'iterate-obs-block-body' },
++            React.createElement('div', {
++              className: 'iterate-trend',
++              role: 'img',
++              'aria-label': tf('门禁得分趋势（最近 {a0} 个会话）', { a0: scores.length }),
++            }, ...scores.map((s, i) => React.createElement('div', {
++              key: `score-${i}`,
++              className: 'iterate-trend-bar',
++              'data-hot': s !== null && s < 60 ? '' : undefined,
++              title: `gate ${s === null ? '—' : s}`,
++              style: { height: `${Math.max(4, Math.round(((s ?? 0) / 100) * 24))}px` },
++            }))),
++          ),
++        )
++      : null
++
++    const rowRuns = summary.runs.slice(0, 12)
++    const th = (label: string) => React.createElement('th', {}, label)
++    const runsTable = React.createElement('div', { className: 'iterate-obs-block' },
++      React.createElement('div', { className: 'iterate-obs-block-head' },
++        React.createElement('span', {}, t('会话趋势表')),
++        React.createElement('span', { className: 'iterate-obs-head-meta' }, tf('显示最近 {a0} / {a1}', { a0: rowRuns.length, a1: summary.count })),
++      ),
++      React.createElement('div', { className: 'iterate-obs-block-body', style: { overflowX: 'auto' } },
++        React.createElement('table', { className: 'iterate-obs-table' },
++          React.createElement('thead', {},
++            React.createElement('tr', {},
++              th(t('时间')), th(t('模式')), th(t('目标')), th(t('轮次')), th(t('发现')),
++              th(t('修复数')), th(t('门禁')), th(t('验证通过率')), th(''),
++            ),
++          ),
++          React.createElement('tbody', {},
++            ...rowRuns.map((run) => {
++              const gate = run.gate.status
++                ? `${run.gate.status.toUpperCase()}${run.gate.score !== null ? ` ${run.gate.score}` : ''}`
++                : '—'
++              const removeKey = `trend-rm-${run.runId}`
++              return React.createElement('tr', { key: run.runId },
++                React.createElement('td', {}, formatObsLiveTime(run.recordedAt)),
++                React.createElement('td', {}, run.mode ?? '—'),
++                React.createElement('td', { title: run.goal },
++                  run.goal ? (run.goal.length > 40 ? `${run.goal.slice(0, 40)}…` : run.goal) : '—'),
++                React.createElement('td', {}, String(run.round)),
++                React.createElement('td', {}, `${run.findings.total}/${run.findings.critical}`),
++                React.createElement('td', {}, String(run.fixedCount)),
++                React.createElement('td', {}, gate),
++                React.createElement('td', {}, run.gate.verificationPassRate !== null ? `${run.gate.verificationPassRate}%` : '—'),
++                React.createElement('td', {},
++                  React.createElement('button', {
++                    className: 'iterate-btn', 'data-ghost': '', 'data-copied': copiedKey === removeKey ? '' : undefined,
++                    title: t('复制移除该归档会话的指令'),
++                    onClick: () => copyInstruction(removeKey, buildTrendRemoveInstruction(run.runId)),
++                  }, copiedKey === removeKey ? t('已复制') : t('移除')),
++                ),
++              )
++            }),
++          ),
++        ),
++      ),
++    )
++
++    return React.createElement('div', {},
++      headerBar,
++      latestBlock,
++      regressionsBlock,
++      stickyBlock,
++      sparkBlock,
++      runsTable,
++    )
++  }
++
+   const renderBody = () => {
+     switch (tab) {
+       case 'live': return renderLive()
+@@ -4339,6 +4584,7 @@ function ObservatoryPanel(props: SlotProps) {
+       case 'f9': return renderExperienceBank()
+       case 'f10': return renderDefenseEvents()
+       case 'f11': return renderPreflight()
++      case 'f12': return renderSessionTrend()
+       default: return null
+     }
+   }
+diff --git a/harness/iterate-plugin/src/index.ts b/harness/iterate-plugin/src/index.ts
+index ef2fb21e..79922b3c 100644
+--- a/harness/iterate-plugin/src/index.ts
++++ b/harness/iterate-plugin/src/index.ts
+@@ -2,19 +2,21 @@
+  * iterate-plugin — dsh plugin for the iterate autonomous closed-loop workflow
+  *
+  * Architecture:
+- * - The plugin registers 19 tools (14 original + 3 v3.0 quality command center
+- *   tools + 1 v3.9 report export + 1 v3.12 pre-run preflight)
++ * - The plugin registers 20 tools (14 original + 3 v3.0 quality command center
++ *   tools + 1 v3.9 report export + 1 v3.12 pre-run preflight + 1 v3.23 trend)
+  *   Original: config, validate, decision-log, context, review, triage, fix, diff,
+  *   rollback, checkpoint, status, history, prune, transcript
+  *   v3.0: experience, quality_gate, defense_events
+  *   v3.9: report
+  *   v3.12: preflight
++ *   v3.23: trend
+  * - The plugin injects a system prompt section teaching the iterate workflow pattern
+  * - The model (prompted by the skill) writes a workflow script using dsh's `workflow` tool
+  * - The workflow script uses `agent()` / `parallel()` / `phase()` / `log()` to orchestrate
+- * - Subagents use the 19 tools to do real work (read config, run validation, log decisions,
++ * - Subagents use the 20 tools to do real work (read config, run validation, log decisions,
+  *   review, triage, apply/rollback/fixing, checkpoint, status, history, prune, transcript,
+- *   query experience bank, check quality gates, query defense events, export a report)
++ *   query experience bank, check quality gates, query defense events, export a report,
++ *   compare cross-session quality trends)
+  * - A `tools/pre-execute` hook gates destructive iterate calls behind human approval
+  *   (F8 observatory approval policy: ask / deny / allow).
+  *
+@@ -26,7 +28,7 @@
+  *
+  * Key files:
+  * - src/index.ts      — Plugin entry: register tools + inject skill prompt
+- * - src/tools/        — 19 tool implementations (14 original + 3 v3.0 + 1 v3.9 + 1 v3.12)
++ * - src/tools/        — 20 tool implementations (14 original + 3 v3.0 + 1 v3.9 + 1 v3.12 + 1 v3.23)
+  * - src/config-loader.ts — YAML config loading
+  * - src/types.ts     — Shared types
+  */
+@@ -48,6 +50,7 @@ import { registerQualityGateTool } from './tools/quality-gate.ts'
+ import { registerDefenseEventsTool } from './tools/defense-events.ts'
+ import { registerReportTool } from './tools/report.ts'
+ import { registerPreflightTool } from './tools/preflight.ts'
++import { registerTrendTool } from './tools/trend.ts'
+ import { registerSessionHooks } from './session-hooks.ts'
+ import { registerLiveCapture } from './live.ts'
+ import { installWorkingDirectoryContext } from './working-directory.ts'
+@@ -73,9 +76,9 @@ export function apply(ctx: Context): void {
+   registerSessionHooks(ctx)
+   registerLiveCapture(ctx)
+ 
+-  // 1. Register the 19 tools (14 original + 3 v3.0 + report + preflight). Each
+-  //    registration is isolated: one failing tool must not take down the other
+-  //    18, the gate above, or the prompt below (a partial plugin that still
++  // 1. Register the 20 tools (14 original + 3 v3.0 + report + preflight + trend).
++  //    Each registration is isolated: one failing tool must not take down the
++  //    other 19, the gate above, or the prompt below (a partial plugin that still
+   //    gates and teaches the workflow beats an aborted `apply`). Failures are
+   //    logged, never swallowed silently.
+   const toolRegistrations: Array<[string, () => void]> = [
+@@ -101,6 +104,8 @@ export function apply(ctx: Context): void {
+     ['iterate_report', () => registerReportTool(ctx)],
+     // v3.12: pre-run readiness check (validation/git/stale-gate/interrupted)
+     ['iterate_preflight', () => registerPreflightTool(ctx)],
++    // v3.23: cross-session quality trend archive + F12 observatory panel
++    ['iterate_trend', () => registerTrendTool(ctx)],
+   ]
+   for (const [toolName, register] of toolRegistrations) {
+     try {
+diff --git a/harness/iterate-plugin/src/paths.ts b/harness/iterate-plugin/src/paths.ts
+index aeaf0dbd..c78891f7 100644
+--- a/harness/iterate-plugin/src/paths.ts
++++ b/harness/iterate-plugin/src/paths.ts
+@@ -41,3 +41,21 @@ export function checkpointPath(projectRoot: string): string {
+ export function transcriptPath(projectRoot: string): string {
+   return join(iterateDir(projectRoot), 'transcript.json')
+ }
++
++/**
++ * Cross-session quality trend archive (JSON). Unlike `transcript.json` — which
++ * is overwritten by every capture — this file keeps one point per dsh session
++ * so regressions across sessions stay visible.
++ */
++export function trendArchivePath(projectRoot: string): string {
++  return join(iterateDir(projectRoot), 'runs.json')
++}
++
++/**
++ * Backup written when the trend archive cannot be parsed. Keeping the raw bytes
++ * (instead of silently replacing them) lets a user recover hand-edited history.
++ */
++export function trendArchiveBackupPath(projectRoot: string, timestamp: string): string {
++  const safe = timestamp.replace(/[:.]/g, '-')
++  return join(iterateDir(projectRoot), `runs.corrupt-${safe}.json`)
++}
+diff --git a/harness/iterate-plugin/src/tools/report.ts b/harness/iterate-plugin/src/tools/report.ts
+index e23d4b59..80af7e6a 100644
+--- a/harness/iterate-plugin/src/tools/report.ts
++++ b/harness/iterate-plugin/src/tools/report.ts
+@@ -30,6 +30,7 @@ import { iterateDir, transcriptPath } from '../paths.ts'
+ import { readQualityGate } from './quality-store.ts'
+ import { readExperienceBank } from './experience-store.ts'
+ import { readDefenseEvents } from './defense-store.ts'
++import { readTrendSummary } from './trend-store.ts'
+ import { resultHeadline } from './present.ts'
+ import { renderRunReportMarkdown, renderRunReportSarif, renderRunReportJson, renderRunReportFence, REPORT_FORMATS } from '../report-render.ts'
+ 
+@@ -123,6 +124,8 @@ export function registerReportTool(ctx: { tools: { register: (def: ReturnType<ty
+             written: { type: 'boolean' },
+             reportPath: { type: 'string' },
+             findings: { type: 'number' },
++            /** Cross-session quality trend snapshot (v3.23). Read-only. */
++            trend: { type: 'json' },
+             error: { type: 'string' },
+           },
+         },
+@@ -165,6 +168,12 @@ export function registerReportTool(ctx: { tools: { register: (def: ReturnType<ty
+         } catch {
+           defenseEvents = null
+         }
++        let trend: JsonValue | null = null
++        try {
++          trend = readTrendSummary(projectRoot, 20) as unknown as JsonValue
++        } catch {
++          trend = null
++        }
+ 
+         const extra = { qualityGate, experienceBank, defenseEvents }
+         let content: string
+@@ -231,6 +240,7 @@ export function registerReportTool(ctx: { tools: { register: (def: ReturnType<ty
+           written,
+           ...(reportPath ? { reportPath } : {}),
+           findings,
++          trend,
+         }
+       },
+     }),
+diff --git a/harness/iterate-plugin/src/tools/transcript.ts b/harness/iterate-plugin/src/tools/transcript.ts
+index 53468b55..b1ee938a 100644
+--- a/harness/iterate-plugin/src/tools/transcript.ts
++++ b/harness/iterate-plugin/src/tools/transcript.ts
+@@ -35,6 +35,13 @@ import { transcriptPath, fixRegistryPath } from '../paths.ts'
+ import { ReviewTranscriptBuilder, MAX_TIMELINE, MAX_ROUNDS, normalizeManifestBounds, capTranscriptDiff } from '../transcript.ts'
+ import { readDecisionLogDetailed } from './decision-log.ts'
+ import { readQualityGate } from './quality-store.ts'
++import {
++  buildTrendRunPointFromManifest,
++  recordTrendRun,
++  readTrendSummary,
++  sessionIdOfSession,
++} from './trend-store.ts'
++import { legacyRunId } from '../trend-model.ts'
+ import { readLive } from '../live.ts'
+ import {
+   buildRunRecord,
+@@ -234,6 +241,25 @@ export function readRegistryDiffs(projectRoot: string): Map<string, string> {
+   return out
+ }
+ 
++/**
++ * Preserve the run identity across captures when the host exposes no dsh
++ * session (tests, direct tool use, older hosts). A fresh manifest must not
++ * silently branch into a second archive point just because the fallback id is
++ * derived from the new capture timestamp.
++ */
++function readPersistedRunId(projectRoot: string): string | null {
++  try {
++    const file = transcriptPath(projectRoot)
++    if (!existsSync(file)) return null
++    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as unknown
++    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
++    const runId = (parsed as { runId?: unknown }).runId
++    return typeof runId === 'string' && runId.trim() ? runId.trim() : null
++  } catch {
++    return null
++  }
++}
++
+ /**
+  * Structural gate for a parsed `.iterate/transcript.json` payload.
+  *
+@@ -380,6 +406,13 @@ export function registerTranscriptTool(ctx: {
+           oneOf: [{ type: 'string' }, { type: 'null' }],
+           description: 'For `nudge`: steering text to set. `null` (or an empty/whitespace-only string) clears the stored nudge.',
+         },
++        runId: {
++          type: 'string',
++          description:
++            'For `capture`: optional run identity override. Normally derived as `session:<dsh-session-id>` so ' +
++            'repeat captures update ONE cross-session trend point; without a session the previous manifest runId ' +
++            'is preserved, then a stable legacy hash is used.',
++        },
+         path: { type: 'string', description: 'Project root directory (default: current working directory).' },
+       },
+ 
+@@ -411,6 +444,14 @@ export function registerTranscriptTool(ctx: {
+               type: 'json',
+               description: 'For `capture`/`read`: the session-link outcome/position (`{linked, seq}` on capture, `{seq, updatedAt}` on a recovery).',
+             },
++            trend: {
++              type: 'json',
++              description: 'For `capture`: the cross-session trend summary after this run was archived (also what the F12 panel renders).',
++            },
++            trendError: {
++              type: 'string',
++              description: 'For `capture`: the archive write failed; the transcript itself was still persisted.',
++            },
+             error: { type: 'string' },
+           },
+         },
+@@ -578,6 +619,7 @@ export function registerTranscriptTool(ctx: {
+             // into a `normal` one.
+             const fallbackOpts = {
+               project: projectRoot,
++              runId: typeof manifest?.runId === 'string' ? manifest.runId : null,
+               mode: (manifest?.mode === 'dry-run' || manifest?.mode === 'normal' ? manifest.mode : null) as 'dry-run' | 'normal' | null,
+               taskMode: (manifest?.taskMode === 'code' || manifest?.taskMode === 'iterate' ? manifest.taskMode : null) as 'code' | 'iterate' | null,
+               approval,
+@@ -629,7 +671,26 @@ export function registerTranscriptTool(ctx: {
+         const goal = typeof args.goal === 'string' ? args.goal : ''
+         const maxRounds =
+           typeof args.maxRounds === 'number' ? Math.floor(args.maxRounds) : 0
+-        const builder = new ReviewTranscriptBuilder({ project: projectRoot, mode, taskMode, approval, goal, maxRounds })
++        const captureSession = sessionOf(exec)
++        const captureSessionId = sessionIdOfSession(captureSession)
++        // One dsh session = one archive point. `session:<id>` makes repeat
++        // captures upsert the same trend row instead of creating a new session
++        // each time; explicit override > session > preserved prior id > legacy
++        // hash (assigned after serialize so it can use the real updatedAt).
++        const runId =
++          (typeof args.runId === 'string' && args.runId.trim() ? args.runId.trim() : '') ||
++          (captureSessionId ? `session:${captureSessionId}` : '') ||
++          readPersistedRunId(projectRoot) ||
++          undefined
++        const builder = new ReviewTranscriptBuilder({
++          project: projectRoot,
++          runId,
++          mode,
++          taskMode,
++          approval,
++          goal,
++          maxRounds,
++        })
+         const report = args.report as Record<string, unknown> | null | undefined
+         const reportFindings: unknown =
+           report && typeof report === 'object' && Array.isArray(report.findings)
+@@ -733,6 +794,9 @@ export function registerTranscriptTool(ctx: {
+         else if (roundsExecuted > 0) builder.finish('max_rounds_reached')
+ 
+         const manifest = builder.serialize()
++        if (!manifest.runId) {
++          manifest.runId = legacyRunId(manifest.project, manifest.goal, manifest.updatedAt)
++        }
+         const persisted = await persistChecked(file, manifest)
+         if (!persisted.ok) {
+           return { operation: 'capture', found: true, updated: false, error: persisted.error }
+@@ -746,18 +810,34 @@ export function registerTranscriptTool(ctx: {
+         // recovered run keeps its PASS/FAIL badge. An absent gate reads as the
+         // store's default (`pending`); a corrupt/throwing read degrades to
+         // `null` and never fails the capture.
+-        let qualityStatus: 'pass' | 'fail' | 'pending' | null = null
++        let qualityGate: ReturnType<typeof readQualityGate> | null = null
+         try {
+-          qualityStatus = readQualityGate(projectRoot).overallStatus ?? null
++          qualityGate = readQualityGate(projectRoot)
+         } catch {
+-          qualityStatus = null
++          qualityGate = null
+         }
+-        const linkSession = await appendRunRecord(sessionOf(exec), runRecordFromManifest(manifest, qualityStatus))
++        const qualityStatus = qualityGate?.overallStatus ?? null
++        const linkSession = await appendRunRecord(captureSession, runRecordFromManifest(manifest, qualityStatus))
+         sessionRecord = (
+           linkSession.ok
+             ? { linked: true, seq: linkSession.seq }
+             : { linked: false, supported: linkSession.supported, reason: linkSession.error }
+         ) as unknown as JsonValue
++        // Cross-session archive: this is what makes F12 (and `iterate_trend`)
++        // able to compare today's run with the previous session. Best-effort:
++        // the transcript write above already succeeded, so an archive failure
++        // is reported as `trendError` instead of failing the capture.
++        let trend: JsonValue | undefined
++        let trendError: string | undefined
++        try {
++          const point = buildTrendRunPointFromManifest(manifest, qualityGate, {
++            sessionId: captureSessionId,
++          })
++          recordTrendRun(projectRoot, point)
++          trend = readTrendSummary(projectRoot, 20) as unknown as JsonValue
++        } catch (err) {
++          trendError = `failed to archive cross-session trend: ${err instanceof Error ? err.message : String(err)}`
++        }
+         const live = await readLive(projectRoot)
+         return {
+           operation: 'capture',
+@@ -766,6 +846,8 @@ export function registerTranscriptTool(ctx: {
+           live: live as unknown as JsonValue,
+           transcript: manifest as unknown as JsonValue,
+           sessionRecord,
++          ...(trend !== undefined ? { trend } : {}),
++          ...(trendError ? { trendError } : {}),
+         }
+       },
+     }),
+@@ -776,6 +858,7 @@ export function registerTranscriptTool(ctx: {
+ function rehydrateBuilder(manifest: TranscriptManifest, approval: 'ask' | 'deny' | 'allow'): ReviewTranscriptBuilder {
+   const builder = new ReviewTranscriptBuilder({
+     project: manifest.project,
++    runId: manifest.runId ?? null,
+     mode: manifest.mode ?? null,
+     taskMode: manifest.taskMode ?? null,
+     approval,
+diff --git a/harness/iterate-plugin/src/transcript.ts b/harness/iterate-plugin/src/transcript.ts
+index 454b5f06..48add576 100644
+--- a/harness/iterate-plugin/src/transcript.ts
++++ b/harness/iterate-plugin/src/transcript.ts
+@@ -225,6 +225,7 @@ function mergeReportIntoThread(
+  */
+ export class ReviewTranscriptBuilder {
+   private readonly project: string
++  private readonly runId: string | null
+   private readonly mode: 'dry-run' | 'normal' | null
+   private readonly taskMode: 'code' | 'iterate' | null
+   private readonly approval: 'ask' | 'deny' | 'allow'
+@@ -247,6 +248,8 @@ export class ReviewTranscriptBuilder {
+ 
+   constructor(input: {
+     project: string
++    /** Stable run identity; `session:<id>` for a dsh-bound capture. */
++    runId?: string | null
+     mode?: 'dry-run' | 'normal' | null
+     taskMode?: 'code' | 'iterate' | null
+     approval?: 'ask' | 'deny' | 'allow'
+@@ -255,6 +258,10 @@ export class ReviewTranscriptBuilder {
+     now?: () => string
+   }) {
+     this.project = input.project || ''
++    this.runId =
++      typeof input.runId === 'string' && input.runId.trim()
++        ? input.runId.trim().slice(0, 200)
++        : null
+     this.mode =
+       input.mode === 'dry-run' || input.mode === 'normal' ? input.mode : null
+     // v3.0: task_mode indicator. An explicit valid value wins; otherwise a
+@@ -671,6 +678,7 @@ export class ReviewTranscriptBuilder {
+     return {
+       version: TRANSCRIPT_VERSION,
+       project: this.project,
++      ...(this.runId ? { runId: this.runId } : {}),
+       updatedAt: this.updatedAt,
+       active: this.active,
+       mode: this.mode,
+@@ -942,6 +950,7 @@ export function normalizeManifestBounds(value: TranscriptManifest): TranscriptMa
+     },
+   }
+   if (validations !== undefined) out.validations = validations
++  if (typeof m.runId === 'string' && m.runId.trim()) out.runId = m.runId.trim().slice(0, 200)
+   if (m.taskMode === 'code' || m.taskMode === 'iterate' || m.taskMode === null) out.taskMode = m.taskMode
+   if (typeof m.stoppedReason === 'string' || m.stoppedReason === null) out.stoppedReason = m.stoppedReason
+   return out
+diff --git a/harness/iterate-plugin/src/types.ts b/harness/iterate-plugin/src/types.ts
+index 5b62d759..1e331590 100644
+--- a/harness/iterate-plugin/src/types.ts
++++ b/harness/iterate-plugin/src/types.ts
+@@ -397,6 +397,8 @@ export interface TranscriptValidation {
+ export interface TranscriptManifest {
+   version: number
+   project: string
++  /** Stable run identity (v3.23): `session:<id>` when a dsh session exists. */
++  runId?: string
+   updatedAt: string
+   active: boolean
+   mode: 'dry-run' | 'normal' | null
+diff --git a/harness/iterate-plugin/test/index.test.ts b/harness/iterate-plugin/test/index.test.ts
+index d7dd478f..c6649107 100644
+--- a/harness/iterate-plugin/test/index.test.ts
++++ b/harness/iterate-plugin/test/index.test.ts
+@@ -8,7 +8,7 @@ import { START_INSTRUCTIONS } from '../lib/parse.js'
+ 
+ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+ 
+-/** The 19 tools `apply()` is allowed to register (source of truth below). */
++/** The 20 tools `apply()` is allowed to register (source of truth below). */
+ const REGISTERED_TOOLS = [
+   'iterate_config',
+   'iterate_validate',
+@@ -29,6 +29,7 @@ const REGISTERED_TOOLS = [
+   'iterate_defense_events',
+   'iterate_report',
+   'iterate_preflight',
++  'iterate_trend',
+ ]
+ 
+ describe('apply() bootstrap', () => {
+@@ -37,7 +38,7 @@ describe('apply() bootstrap', () => {
+     assert.deepEqual(inject, ['tools', 'systemPrompt'])
+   })
+ 
+-  it('registers all 19 tools and injects the skill prompt section', () => {
++  it('registers all 20 tools and injects the skill prompt section', () => {
+     const registered: string[] = []
+     const sections: Array<{ name: string; order: number; text?: string }> = []
+     const ctxMock = {
+@@ -90,7 +91,7 @@ describe('apply() bootstrap', () => {
+   })
+ 
+   it('wires the gate BEFORE any tool registration (partial load fails closed)', () => {
+-    // Regression: the hooks used to be registered AFTER the 19 tools, so a
++    // Regression: the hooks used to be registered AFTER the tool list, so a
+     // failure mid-list left the already-registered tools running with NO
+     // pre-execute approval gate. The gate must be first — a partial load may
+     // only err toward MORE gating, never less.
+@@ -117,7 +118,7 @@ describe('apply() bootstrap', () => {
+     assert.equal(order[order.length - 1], 'section')
+   })
+ 
+-  it('isolates a failing tool registration: the other 18 still load', () => {
++  it('isolates a failing tool registration: the other 19 still load', () => {
+     const registered: string[] = []
+     const sections: string[] = []
+     const ctxMock = {
+@@ -133,7 +134,7 @@ describe('apply() bootstrap', () => {
+ 
+     const warnings = withSilencedWarns(() => apply(ctxMock as never))
+ 
+-    assert.equal(registered.length, 18, `registered: ${registered.join(', ')}`)
++    assert.equal(registered.length, 19, `registered: ${registered.join(', ')}`)
+     assert.ok(!registered.includes('iterate_review'))
+     // The failure is logged, not swallowed silently.
+     assert.ok(
+@@ -160,7 +161,7 @@ describe('apply() bootstrap', () => {
+ 
+     withSilencedWarns(() => apply(ctxMock as never))
+ 
+-    assert.equal(registered.length, 19)
++    assert.equal(registered.length, 20)
+     assert.ok(events.includes('tools/pre-execute'), 'the approval gate must survive a prompt failure')
+   })
+ })
+@@ -234,7 +235,7 @@ describe('client copy text ∈ registered command/instruction set (gap #1)', ()
+     assert.ok(bundle.includes('iterate_triage'), 'bundle must carry the apply instruction')
+   })
+ 
+-  it('every iterate_* tool the client names is one of the 19 registered tools', () => {
++  it('every iterate_* tool the client names is one of the 20 registered tools', () => {
+     const referenced = new Set([...clientSource.matchAll(/\biterate_[a-z_]+\b/g)].map((m) => m[0]!))
+     // localStorage key fixture, not a tool.
+     referenced.delete('iterate_storage_test__')

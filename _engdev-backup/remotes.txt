@@ -1,0 +1,6 @@
+harness-origin	https://github.com/jingzhao-l/iterate-harness.git (fetch)
+harness-origin	https://github.com/jingzhao-l/iterate-harness.git (push)
+origin	git@github.com:jingzhao-l/iterate-skill.git (fetch)
+origin	git@github.com:jingzhao-l/iterate-skill.git (push)
+plugin-origin	git@github.com:jingzhao-l/iterate-plugin.git (fetch)
+plugin-origin	git@github.com:jingzhao-l/iterate-plugin.git (push)

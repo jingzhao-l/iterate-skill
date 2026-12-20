@@ -1,0 +1,7 @@
+stash@{0}|e67bf1faa1283290d319fe3bd7515f5153854960|On main: WIP: iterate_cli --json detection rewrite (pre-existing, outside plugin 3.24.0 scope)
+stash@{1}|2e0b6ffed862446dd05ddfa59d469e71755ff04a|On main: backup plugin trend WIP 2026-12-01
+stash@{2}|068c1b788bcd170e3f8cad5db32ae1b93e37ae09|On master: preserve: harness WIP (07ea0f8 diff vs origin/main + untracked)
+stash@{3}|3a792c8a64691e571c19c98a8c2aa5f79a535159|On master: preserve: out-of-scope harness WIP (test_compact.py + evidence_complete.py)
+stash@{4}|0ad898b35a4161c84564f2150de6f4fb26fb7c6b|autostash
+stash@{5}|15547131314f4be2b9d12b73a0fab3f55c745561|autostash
+stash@{6}|4d82a35989b45dfe623d66a78e02801b3335263e|On main: pre-existing unstaged work (not mine)

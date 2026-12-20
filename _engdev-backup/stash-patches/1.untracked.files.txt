@@ -1,0 +1,6 @@
+harness/iterate-plugin/dist/tools/trend-store.js
+harness/iterate-plugin/dist/tools/trend.js
+harness/iterate-plugin/dist/trend-model.js
+harness/iterate-plugin/src/tools/trend-store.ts
+harness/iterate-plugin/src/tools/trend.ts
+harness/iterate-plugin/src/trend-model.ts
