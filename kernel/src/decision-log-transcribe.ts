@@ -197,10 +197,53 @@ function readOutcome(data: Record<string, unknown>): DecisionOutcome {
   return "inconclusive";
 }
 
+/**
+ * The exact code points Python's `str.isspace()` reports as whitespace (BMP; measured with
+ * `[c for c in range(0x10000) if chr(c).isspace()]`). The Python port decides "blank summary,
+ * fall through to the next field" with `value.strip()`, and `str.strip` strips precisely this
+ * set — which is NOT the set JavaScript's `String.prototype.trim` strips. JS additionally strips
+ * U+FEFF (Python does not), and it does NOT strip U+0085 or U+001C..U+001F (Python does). So
+ * `"  \u0085  ".trim()` is non-empty here but `"  \u0085  ".strip()` is empty in Python: the same
+ * record would pick a different summary on each side, and the summary is hashed into the ledger.
+ * Mirroring the Python set makes both implementations read the same field.
+ */
+const PYTHON_WHITESPACE = new Set<number>([
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001,
+  0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f,
+  0x205f, 0x3000
+]);
+
+/** True when every code point is whitespace *as Python counts it* (`str.strip() === ""`). */
+function isBlank(value: string): boolean {
+  for (const ch of value) {
+    if (!PYTHON_WHITESPACE.has(ch.codePointAt(0)!)) return false;
+  }
+  return true;
+}
+
+/**
+ * Length in Unicode code points, the unit the rest of this contract counts in: zod's `.max` and
+ * the JSON Schema `maxLength` both count code points (not UTF-16 units), and Python's `len(str)`
+ * counts code points. `String.length` counts UTF-16 units, so an emoji-heavy summary of 1100
+ * astral characters is `length === 2200` (refused here) while it is 1100 code points (accepted by
+ * the schema and by Python) — the same summary accepted by the contract and refused by
+ * transcription. Count code points so all three agree.
+ */
+function codePointLength(value: string): number {
+  let count = 0;
+  for (const _ of value) count++;
+  return count;
+}
+
 function readSummary(data: Record<string, unknown>, kind: string, round: number | undefined): string {
   for (const field of SUMMARY_FIELDS) {
     const value = data[field];
-    if (typeof value === "string" && value.trim().length > 0) return value;
+    // `isBlank`, not `value.trim()`: JS `String.prototype.trim` strips a *different* set than
+    // Python `str.strip` (it keeps U+0085 and U+001C..U+001F, which Python treats as whitespace;
+    // it strips U+FEFF, which Python does not). A raw NEL summary is "blank, use `message`" to the
+    // Python port and "keep the NEL" here, so the two sides pick different sentences — and the
+    // summary is one of the fields the canonical bytes are hashed over. See `isBlank`.
+    if (typeof value === "string" && !isBlank(value)) return value;
   }
   const label = round === undefined ? kind : `${kind} (round ${round})`;
   return label;
@@ -241,11 +284,22 @@ export function decisionLogDraftFromRecord(record: unknown, entryId: string): De
 
   let round: number | undefined;
   if (input.round !== undefined) {
-    if (typeof input.round !== "number" || !Number.isInteger(input.round) || input.round < 0) {
+    // `Object.is(x, -0)`: `-0` passes `Number.isInteger` and `-0 < 0` is false, so the plain range
+    // test above lets it through — and then `buildDecisionLogEntry` refuses it (the entry contract
+    // rejects `-0` because it canonicalises to `0` while Python's `json.loads` decodes the spelling
+    // `-0.0` as a float and refuses it, so no single digest reproduces from the bytes). Emitting a
+    // draft here that the ledger's own builder refuses is the decorative-convergence trap this
+    // fixture exists to catch, so transcribe refuses it at the same field with the same reason.
+    if (
+      typeof input.round !== "number" ||
+      !Number.isInteger(input.round) ||
+      input.round < 0 ||
+      Object.is(input.round, -0)
+    ) {
       refuse(
         DECISION_TRANSCRIBE_CODES.round,
-        `\`round\` must be an integer >= 0, got \`${String(input.round)}\``,
-        "fix the producer's round counter; transcription will not clamp or renumber, because the round is how a reader locates the decision in the run"
+        `\`round\` must be an integer >= 0 and not \`-0\`, got \`${Object.is(input.round, -0) ? "-0" : String(input.round)}\``,
+        "fix the producer's round counter; transcription will not clamp or renumber, because the round is how a reader locates the decision in the run — and `-0` canonicalises to `0` while a Python reader refuses the spelling `-0.0`, so a digest over it could not be recomputed by every reader"
       );
     }
     round = input.round;
@@ -284,10 +338,11 @@ export function decisionLogDraftFromRecord(record: unknown, entryId: string): De
   }
 
   const summary = readSummary(payload, type, round);
-  if (summary.length > SUMMARY_MAX_LENGTH) {
+  const summaryLength = codePointLength(summary);
+  if (summaryLength > SUMMARY_MAX_LENGTH) {
     refuse(
       DECISION_TRANSCRIBE_CODES.summary,
-      `the record's own sentence is ${summary.length} characters, over SUMMARY_MAX_LENGTH (${SUMMARY_MAX_LENGTH})`,
+      `the record's own sentence is ${summaryLength} characters, over SUMMARY_MAX_LENGTH (${SUMMARY_MAX_LENGTH})`,
       "shorten what the producer writes as `summary`; transcription will not truncate a decision to fit a line"
     );
   }

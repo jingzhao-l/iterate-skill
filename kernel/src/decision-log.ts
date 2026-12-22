@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, fchmodSync, fsyncSync, openSync, readFileSync, readSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants as fsConstants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, statSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 
 import { canonicalJson } from "./canonical-json.js";
@@ -196,6 +196,14 @@ function ledgerLines(text: string): string[] {
  * where it broke.
  */
 export function verifyDecisionLogText(text: string): DecisionLogVerification {
+  // "Never throws" is a promise this function keeps only if it checks the type: a `Buffer`
+  // (what `readFileSync` without an encoding hands back) or a non-string would reach
+  // `text.endsWith`/`text.slice` and raise a bare `TypeError` — `code` undefined, no
+  // `remedy` — the one failure a caller dispatching on `err.code` cannot see, on the path
+  // documented to be total. Report it as the corrupt input it is instead.
+  if (typeof text !== "string") {
+    return broken([], "corrupt", 1, `the ledger text is a ${typeof text}, not a string; decode the bytes to UTF-8 text before verifying`);
+  }
   const lines = ledgerLines(text);
   if (lines.length === 0) {
     return { ok: true, entries: [] };
@@ -337,6 +345,18 @@ export function buildDecisionLogEntry(
   draft: DecisionLogDraft,
   chain: { sequence: number; prevEntryHash: string }
 ): DecisionLogEntry {
+  // A `null`/`undefined`/non-object draft would make the field access below raise a bare
+  // `TypeError` (`code` undefined), escaping the coded-error contract every other refusal here
+  // keeps. The type says `DecisionLogDraft`, but this is the package's public boundary and a JS
+  // caller can pass anything; refuse it with a code the caller can dispatch on.
+  if (draft === null || typeof draft !== "object") {
+    throw new KernelDecisionLogError(
+      DECISION_LOG_CODES.draft,
+      "",
+      `refusing to log a decision from a ${draft === null ? "null" : typeof draft} draft, which is not a decision object`,
+      "pass the draft object the producer built (entryId, summary, outcome, createdAt, and any optional kind/round/dimension/payload)"
+    );
+  }
   // Before the schema: a `__proto__` key is not stored by an object assignment, so
   // the value a producer recorded would vanish from the bytes the digest covers.
   const reserved = reservedPayloadKeys((draft as { payload?: unknown }).payload);
@@ -483,9 +503,60 @@ export function appendDecisionLogEntry(
     );
   }
 
+  // Refuse to follow a symlink onto the ledger path. The location check above only inspects
+  // `dirname(logPath)`; a symlink *at* the path would be followed by every read and by the
+  // append open, so a link placed in a safe (0700) directory but pointing into a group/other-
+  // writable one would pass the directory check and let this process append into — and
+  // `fchmodSync` to 0600 — an unrelated file the link names. `lstat` sees the link itself
+  // (not its target); the open below also carries `O_NOFOLLOW` so the check cannot be raced
+  // between here and the write. A symlinked ledger is evidence pointing elsewhere, which an
+  // auditor must see, not something to silently write through.
+  try {
+    const linkStat = lstatSync(logPath);
+    if (linkStat.isSymbolicLink()) {
+      throw new KernelDecisionLogError(
+        DECISION_LOG_CODES.location,
+        logPath,
+        `${logPath} is a symbolic link, not a regular ledger file`,
+        "point the ledger at a real file in a directory you control; a symlinked audit ledger is followed wherever it points, so an append (and the 0600 chmod) would land on whatever file the link names"
+      );
+    }
+    if (!linkStat.isFile()) {
+      throw new KernelDecisionLogError(
+        DECISION_LOG_CODES.location,
+        logPath,
+        `${logPath} exists but is not a regular file`,
+        "a ledger must be a regular file; a directory, socket or device at this path cannot carry an append-only chain"
+      );
+    }
+  } catch (error) {
+    if (error instanceof KernelDecisionLogError) throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new KernelDecisionLogError(
+        DECISION_LOG_CODES.location,
+        logPath,
+        `cannot inspect ${logPath} before appending (${(error as Error).message})`,
+        `fix the permissions on ${logPath}; this is evidence, so repair access rather than deleting the file`
+      );
+    }
+  }
+
   let fd: number | undefined;
   try {
-    fd = openSync(logPath, "a", 0o600);
+    // `O_NOFOLLOW`: belt to the `lstat` braces above — if a symlink is swapped in after the
+    // check, this open fails with ELOOP instead of writing through it. `O_APPEND` keeps the
+    // write at EOF; `O_CREAT` lets a fresh ledger be created 0600.
+    fd = openSync(logPath, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW, 0o600);
+    // Verify the fd is the regular file we expect before touching it, so a swap between the
+    // `lstat` and the open is caught here rather than after a chmod on the wrong inode.
+    if (!fstatSync(fd).isFile()) {
+      throw new KernelDecisionLogError(
+        DECISION_LOG_CODES.location,
+        logPath,
+        `${logPath} is not a regular file at the file descriptor this append opened`,
+        "a ledger must be a regular file; do not point it at a device, socket, or pipe"
+      );
+    }
     fchmodSync(fd, 0o600);
     const written = writeSync(fd, payload, null, "utf8");
     fsyncSync(fd);

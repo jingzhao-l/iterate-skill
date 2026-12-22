@@ -86,3 +86,31 @@ test("negative: name exceeding 256 chars is rejected on both sides", () => {
   broken.name = "n".repeat(257);
   assertBothSidesReject(broken, "name 257 chars");
 });
+
+/**
+ * A step `params` key of `__proto__` is the one key the JavaScript object model reinterprets
+ * instead of storing: `z.record` copies with `out[key] = value`, which invokes the
+ * `Object.prototype.__proto__` accessor, so the key silently vanishes from the parsed step and
+ * the recipe would run with the instruction it named missing. The zod side refuses it (validator-
+ * only: JSON Schema has no `__proto__` constraint, so ajv accepts — the documented divergence
+ * class the decision-log payload guard shares). The key is produced the way a JSON reader emits
+ * it — a real own property from `JSON.parse` — not a `{ "__proto__": … }` object literal, which
+ * the parser turns into a prototype set rather than an own key.
+ */
+test("a step params key of __proto__ is refused by zod (validator-only; JSON Schema cannot state it)", () => {
+  const recipe = JSON.parse(
+    '{"schemaVersion":"glasspane.recipe/0.1-draft","name":"r","steps":[{"kind":"act","params":{"__proto__":{"polluted":1},"keep":2}}]}'
+  );
+  // Confirm the drop is real before asserting the guard: a plain `z.record` would keep only `keep`.
+  const parsed = parseRecipeConfig.bind(null);
+  assert.throws(() => parsed(recipe), KernelSchemaError, "zod must refuse a __proto__ step param");
+  // ajv has no way to state the rule, so it accepts — the divergence is validator-only, documented.
+  assert.equal(validate(recipe), true, "ajv cannot state the __proto__ rule; it is validator-only");
+});
+
+test("a nested step params key of __proto__ is also refused", () => {
+  const recipe = JSON.parse(
+    '{"schemaVersion":"glasspane.recipe/0.1-draft","name":"r","steps":[{"kind":"act","params":{"nested":{"__proto__":{"x":1},"ok":2}}}]}'
+  );
+  assert.throws(() => parseRecipeConfig(recipe), KernelSchemaError, "a nested __proto__ param is lost the same way");
+});

@@ -182,3 +182,88 @@ test("the calendar is checked: day counts, leap years, and offsets convert inste
   }
 });
 
+/**
+ * The blank-summary decision uses PYTHON's whitespace set, not JavaScript's.
+ *
+ * `String.prototype.trim` and Python `str.strip` strip different code points: JS keeps U+0085
+ * (NEL) and U+001C..U+001F, which Python strips; JS strips U+FEFF, which Python does not. A
+ * summary that is only NEL is "blank, fall through to `message`" in the Python port and "keep
+ * the NEL" here — two ledgers from one record, over a field the chain hashes. These cases pin
+ * the two sets that differ in each direction so a future "just use trim()" cannot pass.
+ */
+test("the blank-summary test uses Python's whitespace set, not JavaScript's trim()", () => {
+  const entryId = "dl_0123456789ABCDEFGHJKMNPQRT";
+  const base = { timestamp: "2026-11-07T00:00:00Z", round: 1, type: "decision" };
+  // NEL (U+0085) is whitespace to Python (blank -> use message) but NOT to JS trim().
+  assert.equal(
+    decisionLogDraftFromRecord({ ...base, data: { summary: "\u0085", message: "realmsg" } }, entryId).summary,
+    "realmsg",
+    "a NEL-only summary is blank in Python, so the message must be chosen"
+  );
+  // U+001C (file separator) likewise: Python strips it, JS trim() keeps it.
+  assert.equal(
+    decisionLogDraftFromRecord({ ...base, data: { summary: "\u001c", message: "realmsg" } }, entryId).summary,
+    "realmsg",
+    "a U+001C-only summary is blank in Python, so the message must be chosen"
+  );
+  // U+FEFF (BOM) is the opposite direction: JS trim() strips it, Python does NOT. So a BOM-only
+  // summary is a real (non-blank) sentence to Python and must be kept here, not skipped.
+  assert.equal(
+    decisionLogDraftFromRecord({ ...base, data: { summary: "\uFEFF", message: "realmsg" } }, entryId).summary,
+    "\uFEFF",
+    "a BOM-only summary is NOT blank in Python, so it must be kept rather than replaced"
+  );
+  // An ordinary non-breaking space U+00A0 is whitespace on both sides.
+  assert.equal(
+    decisionLogDraftFromRecord({ ...base, data: { summary: "\u00a0", message: "realmsg" } }, entryId).summary,
+    "realmsg",
+    "a NBSP-only summary is blank on both sides"
+  );
+});
+
+/**
+ * The summary bound counts CODE POINTS, the unit zod, JSON Schema `maxLength`, and Python `len`
+ * all count — not UTF-16 units. `String.length` would refuse 1100 astral characters (2200 units)
+ * that the schema and the Python port both accept (1100 points). Pin both sides of the boundary.
+ */
+test("the summary length bound counts code points, matching zod, JSON Schema and Python", () => {
+  const entryId = "dl_0123456789ABCDEFGHJKMNPQRT";
+  const base = { timestamp: "2026-11-07T00:00:00Z", round: 1, type: "decision" };
+  const astral = (n) => "\u{1F600}".repeat(n); // 1 code point, 2 UTF-16 units each
+  // 1100 astral chars = 2200 UTF-16 units (>2048) but 1100 code points (<2048): ACCEPT.
+  assert.equal(decisionLogDraftFromRecord({ ...base, data: { summary: astral(1100) } }, entryId).summary, astral(1100));
+  // Exactly 2048 astral chars = 2048 code points: at the bound, still ACCEPT.
+  assert.equal(decisionLogDraftFromRecord({ ...base, data: { summary: astral(2048) } }, entryId).summary, astral(2048));
+  // 2049 astral chars = 2049 code points: one past the bound, REFUSE by code.
+  const error = captureError(() => decisionLogDraftFromRecord({ ...base, data: { summary: astral(2049) } }, entryId));
+  assert.ok(error instanceof KernelDecisionTranscribeError, `expected a refusal, got ${error}`);
+  assert.equal(error.code, DECISION_TRANSCRIBE_CODES.summary);
+});
+
+/**
+ * Transcription must not emit a draft the ledger's own builder refuses. `round: -0` and a
+ * float-spelled integer (`round: 3.0` is `3` after `JSON.parse`, so this is really about `-0`)
+ * pass a naive `Number.isInteger(round) && round >= 0`, but `buildDecisionLogEntry` rejects `-0`
+ * (it canonicalises to `0` while a Python reader refuses the spelling `-0.0`, so no digest
+ * reproduces). Transcribe refuses it at the same field, so the two are consistent — a draft that
+ * reaches the ledger is always one the ledger accepts.
+ */
+test("transcription refuses a round of -0 at the round field, not later at the ledger", () => {
+  const error = captureError(() =>
+    decisionLogDraftFromRecord(
+      { timestamp: "2026-11-07T00:00:00Z", round: -0, type: "decision", data: { summary: "s" } },
+      "dl_0123456789ABCDEFGHJKMNPQRT"
+    )
+  );
+  assert.ok(error instanceof KernelDecisionTranscribeError, `expected a refusal, got ${error}`);
+  assert.equal(error.code, DECISION_TRANSCRIBE_CODES.round);
+  // A genuine 0 is still accepted and reaches the ledger.
+  const draft = decisionLogDraftFromRecord(
+    { timestamp: "2026-11-07T00:00:00Z", round: 0, type: "decision", data: { summary: "s" } },
+    "dl_0123456789ABCDEFGHJKMNPQRT"
+  );
+  assert.equal(draft.round, 0);
+  assert.doesNotThrow(() => parseDecisionLogEntry({ ...draft, sequence: 0, prevEntryHash: "" }));
+});
+
+

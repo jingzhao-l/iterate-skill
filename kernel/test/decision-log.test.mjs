@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -687,4 +687,53 @@ test("a summary carrying an unpaired surrogate is a reported result, not a throw
   assert.equal(verified.brokenKind, "corrupt");
   assert.equal(verified.firstBrokenLine, 1);
   assert.match(verified.reason ?? "", /canonical/i);
+});
+
+// ------------------------------------------------------ total on non-string text
+// `verifyDecisionLogText` is documented "Never throws". A `Buffer` (what
+// `readFileSync` without an encoding returns) or any non-string reaches `endsWith`/
+// `split` and would raise a bare `TypeError` — `code` undefined, no `remedy` — the one
+// failure a caller dispatching on `err.code` cannot see, on the path promised to be total.
+// It must report a `corrupt` result instead.
+test("verifyDecisionLogText reports a non-string as corrupt instead of throwing", () => {
+  for (const bad of [Buffer.from("x"), 123, null, undefined, {}, ["x"]]) {
+    const verified = verifyDecisionLogText(bad);
+    assert.equal(verified.ok, false, `a ${typeof bad} is not ledger text`);
+    assert.equal(verified.brokenKind, "corrupt");
+    assert.ok(typeof verified.reason === "string" && verified.reason.length > 0, "a result must carry a reason");
+  }
+});
+
+// ------------------------------------------------------ buildDecisionLogEntry guards its draft
+// The public boundary: a JS caller can pass anything. `null`/`undefined`/a primitive would
+// make the first field access raise a bare `TypeError` with `code === undefined` — escaping
+// the coded-error contract every other refusal here keeps. It must refuse with a code.
+test("buildDecisionLogEntry refuses a null/undefined/non-object draft with a coded error", () => {
+  for (const bad of [null, undefined, 42, "draft", true]) {
+    expectRefusal(DECISION_LOG_CODES.draft, () => buildDecisionLogEntry(bad, { sequence: 0, prevEntryHash: "" }));
+  }
+});
+
+// ---------------------------------------------------------------- symlinked ledger path
+// The location check only inspects `dirname(logPath)`. A symlink *at* the path would be
+// followed by the append open, so a link placed in a safe (0700) dir but pointing into a
+// group/other-writable one passes the directory check and lets the append — and the 0600
+// chmod — land on whatever file the link names. `lstat` + `O_NOFOLLOW` refuse it before
+// any write, so the target is never touched.
+test("a symlinked ledger path is refused and its target is left untouched", () => {
+  const safeDir = join(scratchRoot, `symlink-safe-${(counter += 1)}`);
+  mkdirSync(safeDir, { recursive: true, mode: 0o700 });
+  const worldDir = join(scratchRoot, `symlink-world-${counter}`);
+  mkdirSync(worldDir, { recursive: true, mode: 0o777 });
+  const victim = join(worldDir, "victim.jsonl");
+  writeFileSync(victim, "", { mode: 0o644 });
+  const link = join(safeDir, "ledger.jsonl");
+  symlinkSync(victim, link);
+
+  expectRefusal(DECISION_LOG_CODES.location, () => appendDecisionLogEntry(link, draft()));
+
+  // The victim is untouched: still empty, still 0644 (the append must not have followed the
+  // link, written 146 bytes into it, or reset its mode to 0600).
+  assert.equal(readFileSync(victim).length, 0, "the symlink target must not receive the append");
+  assert.equal(statSync(victim).mode & 0o777, 0o644, "the symlink target's mode must not be changed");
 });
