@@ -476,9 +476,13 @@ class TestBuildRefreshDataNormalizesHandEditedScalars:
         assert all(len(d) > 1 for d in data.dimensions)
 
     def test_non_string_dimension_elements_dropped(self, tmp_path) -> None:
-        config = self._config(dimensions=["correctness", 123, "  ", None])
+        config = self._config(
+            dimensions=["correctness", 123, "  ", None, "not-a-dimension"]
+        )
         data = _build_refresh_data(tmp_path, _python_scan(), config)
-        assert data.dimensions == ["correctness", "123"]
+        # Only canonical dimension names survive: 123 / "not-a-dimension"
+        # would make the written config fail the schema (doctor error).
+        assert data.dimensions == ["correctness"]
 
     def test_all_invalid_dimension_elements_fall_back_to_scan(
         self, tmp_path

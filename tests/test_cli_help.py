@@ -184,24 +184,51 @@ class TestCommandTypoSuggestions:
         assert payload["error"] == "invalid usage"
         assert "did_you_mean" not in payload
 
-    def test_json_as_an_option_value_is_not_a_json_request(self, capsys) -> None:
-        """A token equal to ``--json`` used as a VALUE must not trigger JSON.
+    def test_abbreviated_json_flag_still_emits_json(self, capsys) -> None:
+        """argparse accepts ``--j`` as an abbreviation of ``--json``.
 
-        ``iterate report --out --json`` means "write the report to a file
-        literally named ``--json``"; the old raw-substring scan misread the
-        value as a ``--json`` flag and emitted a JSON document on a subsequent
-        usage error. A value consumed by a preceding option is never a flag.
+        The raw-argv scan used to match only the exact token, so
+        ``iterate status --j --bogus`` exited 2 with an empty stdout — a script
+        piping it into jq got a parse error instead of the documented single
+        JSON error document.
         """
         capsys.readouterr()
-        # `report` accepts --out; `--json` here is its value. `report` also
-        # requires a project... it is a read-only command that works without a
-        # config but still parses. Force a usage error downstream by pairing it
-        # with a bogus flag so the JSON-detection path is exercised.
         with pytest.raises(SystemExit):
-            cli_main(["report", "--out", "--json", "--bogus-flag"])
+            cli_main(["status", "--j", "--bogus-flag"])
 
-        # stdout must NOT be a JSON document: the caller never asked for JSON.
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["error"] == "invalid usage"
+
+    def test_json_with_explicit_true_still_emits_json(self, capsys) -> None:
+        """``--json=true`` is an illegal value but still a JSON request."""
+        capsys.readouterr()
+        with pytest.raises(SystemExit):
+            cli_main(["status", "--json=true"])
+
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["error"] == "invalid usage"
+
+    def test_json_after_double_dash_is_a_positional(self, capsys) -> None:
+        """``--`` ends option parsing; ``--json`` after it is not a request."""
+        capsys.readouterr()
+        with pytest.raises(SystemExit):
+            cli_main(["status", "--", "--json"])
+
         assert "{" not in capsys.readouterr().out
+
+    def test_out_followed_by_json_is_a_usage_error_and_json_request(
+        self, capsys
+    ) -> None:
+        """``report --out --json`` is invalid (argparse refuses a flag as a
+        value), but the caller did type ``--json``, so the failure still has
+        to be the one documented JSON document.
+        """
+        capsys.readouterr()
+        with pytest.raises(SystemExit):
+            cli_main(["report", "--out", "--json"])
+
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["error"] == "invalid usage"
 
     def test_json_flag_before_a_value_option_is_still_detected(
         self, capsys
