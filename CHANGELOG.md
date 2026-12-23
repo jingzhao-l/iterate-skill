@@ -5,6 +5,20 @@
 
 ---
 
+## [3.25.1] — 2026-12-23
+
+patch：ClawHub 重新发布。3.25.0 在 ClawHub 的发布包误带了 `tests/`（125 文件 /
+3.8 MB），平台安全扫描 `clawscan` 两次失败（`clawscan exited 1` / `clawscan timed
+out`），版本行停在 pending 且版本号已被占用，无法原地替换。本轮仅提升版本号并
+改用与 3.24.0 一致的纯 skill 发布包（排除 `tests/`、`.githooks/`、`badges/`，
+85 文件 / 约 2.5 MB）重发，代码与 3.25.0 完全一致（无功能/行为变更）。
+
+### 修复（发布链路）
+- ClawHub 发布包不再携带 `tests/`、`.githooks/`、`badges/`，避免平台 `clawscan`
+  扫描超时；其余平台包同步使用 3.25.1 版本号，保持五平台版本一致。
+
+---
+
 ## [3.25.0] — 2026-12-23
 
 minor：新增 `iterate report --format sarif`——把同一份 doctor 检查结果输出为
