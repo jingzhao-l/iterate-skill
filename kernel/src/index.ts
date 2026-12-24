@@ -165,7 +165,8 @@ export {
   KERNEL_SAFE_INTEGER_MAX,
   KERNEL_SAFE_INTEGER_MIN,
   KernelCanonicalJsonError,
-  canonicalJson
+  canonicalJson,
+  codePointLength
 } from "./canonical-json.js";
 
 export {

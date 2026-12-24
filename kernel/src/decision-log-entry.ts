@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { canonicalJson, KERNEL_SAFE_INTEGER_MAX, KERNEL_SAFE_INTEGER_MIN } from "./canonical-json.js";
+import { canonicalJson, codePointLength, KERNEL_SAFE_INTEGER_MAX, KERNEL_SAFE_INTEGER_MIN } from "./canonical-json.js";
 import { DIMENSION_ID_MAX_LENGTH, DIMENSION_ID_PATTERN } from "./dimension-context.js";
 import { ISO_MILLIS_PATTERN, OPERATION_ID_PATTERN } from "./evidence-pack.js";
 
@@ -218,7 +218,7 @@ export const DecisionLogEntrySchema = z.strictObject({
         });
         return;
       }
-      if (canonical.length > PAYLOAD_MAX_CANONICAL_LENGTH) {
+      if (codePointLength(canonical) > PAYLOAD_MAX_CANONICAL_LENGTH) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["payload"],

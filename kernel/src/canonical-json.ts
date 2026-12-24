@@ -80,6 +80,24 @@ export function canonicalJson(value: unknown): string {
 }
 
 /**
+ * Length of a string in Unicode code points — the unit every published bound counts in.
+ *
+ * The JSON Schema `maxLength` keyword counts code points (per the spec), zod 4's `.max`
+ * counts code points, and Python's `len(str)` counts code points. JavaScript's
+ * `String.prototype.length` counts UTF-16 code units instead, so for text outside the BMP
+ * (an emoji in a summary, a reason, a payload value) `.length` reports twice the count the
+ * contract means. A bound measured with `.length` therefore refuses a string the schema,
+ * the Python half and the JSON-Schema validator all accept — and a clamp measured with it
+ * truncates a string the Python half leaves whole, so the two halves render different bytes
+ * for one pack. Measure bounds with this, never with `.length`.
+ */
+export function codePointLength(value: string): number {
+  let count = 0;
+  for (const _ of value) count++;
+  return count;
+}
+
+/**
  * A string carrying an unpaired surrogate has no UTF-8 representation. `JSON.stringify`
  * escapes it (`"\ud83d"`), and the bytes hashed here are the six ASCII characters of that
  * escape — but no UTF-8 reader agrees with those bytes, and a Python producer of the same

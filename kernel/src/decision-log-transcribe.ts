@@ -329,10 +329,11 @@ export function decisionLogDraftFromRecord(record: unknown, entryId: string): De
       "record the text the producer actually has — a value with no JSON representation (an unpaired surrogate, a NaN) is not a character or a number, and no reader can reproduce the bytes that would be hashed over it"
     );
   }
-  if (payloadCanonical.length > PAYLOAD_MAX_CANONICAL_LENGTH) {
+  const payloadLength = codePointLength(payloadCanonical);
+  if (payloadLength > PAYLOAD_MAX_CANONICAL_LENGTH) {
     refuse(
       DECISION_TRANSCRIBE_CODES.payload,
-      `\`data\` is ${payloadCanonical.length} characters of canonical JSON, over the ${PAYLOAD_MAX_CANONICAL_LENGTH} bound`,
+      `\`data\` is ${payloadLength} characters of canonical JSON, over the ${PAYLOAD_MAX_CANONICAL_LENGTH} bound`,
       "keep the evidence where it belongs (an evidence pack) and record the decision that referenced it; a ledger line that carries a whole report cannot be hashed at a sane size"
     );
   }

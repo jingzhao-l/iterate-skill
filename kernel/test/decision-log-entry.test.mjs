@@ -154,6 +154,26 @@ test("documented divergence: the payload length bound is validator-only, JSON Sc
   assert.throws(() => parseDecisionLogEntry(oversized), KernelSchemaError);
 });
 
+test("the payload length bound counts code points, matching the Python half, not UTF-16 code units", () => {
+  // The bound is on the canonical JSON's *character* count, and the Python half measures it
+  // with `len(canonical_json(...))` — code points. Measured in UTF-16 units instead, an
+  // astral-heavy payload is refused here while Python accepts it: the same record becomes two
+  // different ledger lines (one written, one refused) depending on which runtime transcribed
+  // it. So a payload just inside the bound by code points must be accepted, and one just over
+  // must be refused, with the astral characters not doubling the count.
+  const astralCp = (n) => "\u{1F600}".repeat(n);
+  // Canonical form of `{"s":"<astral>"}` is `{"s":"<astral>"}` = 7 + n code points.
+  const fitsByCodePoints = structuredClone(extended);
+  fitsByCodePoints.payload = { s: astralCp(8000) }; // 8007 code points <= 8192, but 16007 UTF-16 units
+  assert.ok([...JSON.stringify({ s: astralCp(8000) })].length <= 8192, "this payload is within the code-point bound");
+  assert.ok(JSON.stringify({ s: astralCp(8000) }).length > 8192, "yet over it in UTF-16 units — the unit matters");
+  assertBothSidesAccept(fitsByCodePoints, "astral payload within the code-point bound");
+
+  const overByCodePoints = structuredClone(extended);
+  overByCodePoints.payload = { s: astralCp(9000) }; // 9007 code points > 8192
+  assert.throws(() => parseDecisionLogEntry(overByCodePoints), KernelSchemaError, "zod must refuse a payload over the code-point bound");
+});
+
 test("documented divergence: a payload integer outside ±2^53−1 is refused, JSON Schema cannot state it", () => {
   // Above 2^53, ECMAScript and Python print two different byte sequences for the same
   // value, so a ledger line carrying one would hash differently in each implementation

@@ -210,28 +210,33 @@ test("the value the read path folds is exactly what this mapping now demands", (
 
 
 // ---------------------------------------------------------------- boundary truncation
-// `decisionSummaryFromEvidence` truncates by UTF-16 code unit (`slice(0, 2045)`), which
-// can cut an astral character in half: an emoji in a `circuitBreaker` reason landing on the
-// boundary leaves a lone high surrogate at the end. The summary schema accepts that unit
-// string, but `canonicalJson` refuses it — so a producer would hold a rendered summary it
-// cannot hash into an entry, and the failure would surface only at append time. The cut
-// must back up to a code-point boundary.
-test("a truncated summary never ends on a lone surrogate", () => {
-  // Build the summary that overflows the cap with the emoji high surrogate sitting exactly
-  // on the last kept unit. The reason is the only overflow-length field, so measure the
-  // prefix before it with a short probe and place the surrogate on the boundary — the
-  // offset is computed, not guessed. A code-unit cut there amputates the low half, leaving
-  // an unpaired surrogate the schema accepts but `canonicalJson` refuses: the producer
-  // would hold a rendered summary it cannot hash into an entry.
-  const probe = decisionSummaryFromEvidence(pack({ circuitBreaker: { level: 1, reason: "MARK" } }));
-  const prefix = probe.indexOf("MARK");
-  assert.ok(prefix > 0, "the reason is rendered last-ish; a probe should find its marker");
-  const keep = 2048 - 3; // the buggy cut keeps these units
-  const reasonOffset = keep - prefix - 1; // -1: the high surrogate occupies this slot
-  const reason = "A".repeat(reasonOffset) + "\ud83d\ude00" + "B".repeat(50);
+// The summary bound counts Unicode code points, the unit the JSON Schema `maxLength`, the
+// zod `.max()` mirror and the Python half's `len()` all use — NOT UTF-16 code units. This
+// module used to clamp with `String.prototype.length` (code units), so an astral-heavy
+// summary was truncated here while the Python half returned it whole: two halves, one pack,
+// two summaries, and the summary is hashed into the ledger. It also used to cut on a code
+// unit, which can split an astral character and leave a lone surrogate that `canonicalJson`
+// refuses. Both are fixed by measuring and slicing in code points; these tests pin both.
+test("a summary over the cap is clamped to the code-point bound, not the code-unit bound", () => {
+  // 1100 astral characters = 1100 code points but 2200 UTF-16 units. The Python half
+  // renders this summary verbatim (1100 <= 2048 code points); a code-unit clamp would
+  // wrongly truncate it. The clamp must agree with Python: leave it whole.
+  const reason = "\u{1F600}".repeat(1100);
+  const summary = decisionSummaryFromEvidence(pack({ circuitBreaker: { level: 1, reason } }));
+  assert.ok(summary.length > 2048, "this summary is over 2048 code UNITS, to prove the unit matters");
+  assert.ok([...summary].length <= 2048, "but within 2048 code POINTS, so it must not be truncated");
+  assert.ok(!summary.endsWith("..."), "a summary within the code-point bound is returned whole, as Python returns it");
+});
+
+test("a truncated summary stays within the code-point bound and never ends on a lone surrogate", () => {
+  // A genuinely over-bound summary: repeat enough astral characters that even the
+  // code-point count exceeds 2048, so the clamp fires.
+  const reason = "\u{1F600}".repeat(2100); // 2100 code points, over the 2048 bound
   const evidence = parseEvidencePackRead(pack({ circuitBreaker: { level: 1, reason } }));
   const summary = decisionSummaryFromEvidence(evidence);
-  assert.ok(summary.length <= 2048, "the boundary case still truncates to the cap");
+  const codePoints = [...summary].length;
+  assert.ok(codePoints <= 2048, `clamped summary is ${codePoints} code points, must be <= 2048`);
+  assert.ok(summary.endsWith("..."), "an over-bound summary is clamped with an ellipsis");
   const loneSurrogate = (s) => {
     for (let i = 0; i < s.length; i++) {
       const u = s.charCodeAt(i);

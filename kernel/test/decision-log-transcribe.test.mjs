@@ -241,6 +241,27 @@ test("the summary length bound counts code points, matching zod, JSON Schema and
 });
 
 /**
+ * The payload bound is on the canonical JSON's *character* count, and the Python half measures it
+ * with `len(canonical_json(...))` — code points. Measured in UTF-16 units instead, an astral-heavy
+ * payload is refused here while Python accepts it: one record, two verdicts, and only one of them
+ * writes a ledger line. So the bound must count code points here too, exactly as the summary bound
+ * does.
+ */
+test("the payload length bound counts code points, matching the Python half, not UTF-16 units", () => {
+  const entryId = "dl_0123456789ABCDEFGHJKMNPQRT";
+  const base = { timestamp: "2026-11-07T00:00:00Z", round: 1, type: "decision" };
+  const astral = (n) => "\u{1F600}".repeat(n); // 1 code point, 2 UTF-16 units each
+  // canonical `{"s":"<astral>"}` = 7 + n code points. 8000 astral = 8007 code points (<=8192)
+  // but 16007 UTF-16 units: ACCEPT (Python accepts it).
+  const within = decisionLogDraftFromRecord({ ...base, data: { s: astral(8000) } }, entryId);
+  assert.equal(within.payload.s, astral(8000));
+  // 9000 astral = 9007 code points: one past the bound, REFUSE by code.
+  const error = captureError(() => decisionLogDraftFromRecord({ ...base, data: { s: astral(9000) } }, entryId));
+  assert.ok(error instanceof KernelDecisionTranscribeError, `expected a refusal, got ${error}`);
+  assert.equal(error.code, DECISION_TRANSCRIBE_CODES.payload);
+});
+
+/**
  * Transcription must not emit a draft the ledger's own builder refuses. `round: -0` and a
  * float-spelled integer (`round: 3.0` is `3` after `JSON.parse`, so this is really about `-0`)
  * pass a naive `Number.isInteger(round) && round >= 0`, but `buildDecisionLogEntry` rejects `-0`

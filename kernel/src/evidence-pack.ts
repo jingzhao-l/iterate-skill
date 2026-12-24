@@ -258,19 +258,22 @@ export type EvidencePack = z.infer<typeof EvidencePackSchema>;
  *
  * One known difference this read path cannot fix, because it is a producer bug
  * and refusing is the honest outcome: the length rules count *different units*
- * on the two sides. `z.string().max(n)` counts UTF-16 code units, while the
- * Swift writer counts `Character`s and never bounds these fields at all
+ * on the two sides. `z.string().max(n)` counts Unicode code points (as does the
+ * JSON Schema `maxLength` keyword and Python's `len`), while the Swift writer
+ * counts `Character`s — grapheme clusters — and never bounds these fields at all
  * (`StateEntry.key`/`before`/`after` and `HandlerRef.file` have no length rule
- * in `EvidenceModels`), and the probe clamps at 1024 *characters*. For text
- * outside the BMP — an emoji in a state value, a CJK-heavy handler name — the
- * producer's count is smaller than zod's, so an archive the engine legitimately
- * wrote is rejected here and surfaces as "engine and kernel schema drifted".
- * The fix belongs where the bytes are made: `StateEntry`/`HandlerRef` on the
- * Swift side and the probe's clamp must bound by the same unit the schema
- * counts (UTF-16 code units, or UTF-8 bytes if the JSON Schema's `maxLength` is
- * restated in bytes), not by grapheme clusters. Until then a pack carrying a
- * multi-unit value over the cap fails closed here, which is a refusal to read,
- * never a wrong reading.
+ * in `EvidenceModels`), and the probe clamps at 1024 *characters*. A grapheme
+ * cluster that spans several code points (a ZWJ family emoji, a flag, a base
+ * letter with combining marks) is one `Character` to Swift but several code
+ * points to zod, so for text outside the BMP the producer's count is smaller
+ * than zod's and an archive the engine legitimately wrote is rejected here,
+ * surfacing as "engine and kernel schema drifted". (A single emoji like 😀 is one
+ * code point, so the two agree on it — the divergence is multi-code-point
+ * clusters, not astral characters as such.) The fix belongs where the bytes are
+ * made: `StateEntry`/`HandlerRef` on the Swift side and the probe's clamp must
+ * bound by the same unit the schema counts (code points), not by grapheme
+ * clusters. Until then a pack carrying a multi-code-point cluster over the cap
+ * fails closed here, which is a refusal to read, never a wrong reading.
  * ------------------------------------------------------------------ */
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
