@@ -102,7 +102,7 @@
     "test:validate": "tsx --test test/validate.test.ts"
   },
   "dependencies": {
-    "iterate-kernel": "0.1.25",
+    "iterate-kernel": "0.1.26",
     "js-yaml": "4.3.2"
   },
   "peerDependencies": {
