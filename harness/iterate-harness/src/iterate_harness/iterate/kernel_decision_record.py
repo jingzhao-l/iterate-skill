@@ -148,7 +148,8 @@ def decision_log_draft_from_record(record: object, entry_id: str) -> dict[str, o
     implementations against the same fixture, which is the only reason the fixture pins one
     per case.
     """
-    from .canonical_json import canonical_json
+    from .canonical_json import CanonicalJSONError, canonical_json
+    from .kernel_decision_log import _payload_integer_violations
 
     if not isinstance(record, Mapping):
         _refuse(
@@ -205,7 +206,25 @@ def decision_log_draft_from_record(record: object, entry_id: str) -> dict[str, o
         raise AssertionError  # unreachable
 
     payload = dict(data)
-    payload_length = len(canonical_json(payload))
+    # `canonical_json` refuses a value with no shared form — a float (its shortest-roundtrip
+    # spelling differs between the runtimes) or a value type with no representation — by
+    # raising its OWN `CanonicalJSONError`. A legacy JSONL line CAN carry one (nothing upstream
+    # refuses it), and a caller migrating a log dispatches on `KernelDecisionTranscribeError`
+    # to decide what to do with the line. Route the canonicaliser's refusal through this
+    # module's coded error so the payload is the single refusal a caller cannot catch by class,
+    # exactly as the TypeScript side does for the same inputs.
+    try:
+        payload_canonical = canonical_json(payload)
+    except CanonicalJSONError as error:
+        _refuse(
+            DECISION_TRANSCRIBE_CODES["payload"],
+            f"`data` has no canonical JSON form, so it cannot be hashed into a ledger line: {error}",
+            "record the text the producer actually has — a value with no JSON representation (an "
+            "unpaired surrogate, a NaN, a float) is not a character or a number both runtimes "
+            "print alike, and no reader can reproduce the bytes that would be hashed over it",
+        )
+        raise AssertionError  # unreachable
+    payload_length = len(payload_canonical)
     if payload_length > PAYLOAD_MAX_CANONICAL_LENGTH:
         _refuse(
             DECISION_TRANSCRIBE_CODES["payload"],
@@ -214,6 +233,19 @@ def decision_log_draft_from_record(record: object, entry_id: str) -> dict[str, o
             "keep the evidence where it belongs (an evidence pack) and record the decision that "
             "referenced it; a ledger line that carries a whole report cannot be hashed at a "
             "sane size",
+        )
+    # An integer past ±2^53−1 is refused by the ledger's own builder (ECMAScript and Python
+    # print it as two different byte sequences), so a draft emitted here would be one the
+    # ledger refuses — the decorative-convergence trap this fixture exists to catch. Refuse at
+    # the same field with the same rule the builder applies.
+    unrepresentable = _payload_integer_violations(payload)
+    if unrepresentable:
+        _refuse(
+            DECISION_TRANSCRIBE_CODES["payload"],
+            f"`data` carries {', '.join(unrepresentable)}, a number no single byte form represents",
+            "record an integer inside ±2^53−1: an integer past the safe range prints as two "
+            "different byte sequences in ECMAScript and Python, so a digest over it could not be "
+            "recomputed by every reader",
         )
 
     summary = _read_summary(data, type_value, round_number)

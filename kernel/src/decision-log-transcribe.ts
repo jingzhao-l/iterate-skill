@@ -1,5 +1,5 @@
 import { canonicalJson } from "./canonical-json.js";
-import { DECISION_KIND_PATTERN, PAYLOAD_MAX_CANONICAL_LENGTH, SUMMARY_MAX_LENGTH, type DecisionLogEntry, type DecisionOutcome } from "./decision-log-entry.js";
+import { DECISION_KIND_PATTERN, PAYLOAD_MAX_CANONICAL_LENGTH, SUMMARY_MAX_LENGTH, unrepresentablePayloadNumbers, type DecisionLogEntry, type DecisionOutcome } from "./decision-log-entry.js";
 import { type DecisionLogDraft } from "./decision-log.js";
 import { DIMENSION_ID_MAX_LENGTH, DIMENSION_ID_PATTERN } from "./dimension-context.js";
 import { ISO_MILLIS_PATTERN, OPERATION_ID_PATTERN } from "./evidence-pack.js";
@@ -335,6 +335,23 @@ export function decisionLogDraftFromRecord(record: unknown, entryId: string): De
       DECISION_TRANSCRIBE_CODES.payload,
       `\`data\` is ${payloadLength} characters of canonical JSON, over the ${PAYLOAD_MAX_CANONICAL_LENGTH} bound`,
       "keep the evidence where it belongs (an evidence pack) and record the decision that referenced it; a ledger line that carries a whole report cannot be hashed at a sane size"
+    );
+  }
+  // `canonicalJson` renders a float, an integer past ±2^53−1 and `-0` all as *some*
+  // string, but the entry contract refuses them: ECMAScript and Python print them as two
+  // different byte sequences (or, for `-0`, Python's `json.loads` decodes the spelling
+  // `-0.0` as a float and refuses it outright), so no single digest reproduces from the
+  // bytes. A draft emitted here that `buildDecisionLogEntry` then refuses is the
+  // decorative-convergence trap this fixture exists to catch, so transcribe refuses at the
+  // payload with the same rule the ledger's builder applies — reusing the entry contract's
+  // one walk so the two callers cannot drift. `-0` in the *canonical* text already round-
+  // trips to `0`, so the check runs on the raw payload value, not the rendered string.
+  const unrepresentable = unrepresentablePayloadNumbers(payload);
+  if (unrepresentable.length > 0) {
+    refuse(
+      DECISION_TRANSCRIBE_CODES.payload,
+      `\`data\` carries ${unrepresentable.map((at) => `\`${at}\``).join(", ")}, a number no single byte form represents`,
+      "record an integer inside ±2^53−1: a non-integral float, a `-0`, or an integer past the safe range prints as two different byte sequences in ECMAScript and Python (and Python refuses `-0.0` outright), so a digest over it could not be recomputed by every reader"
     );
   }
 

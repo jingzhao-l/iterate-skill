@@ -123,8 +123,13 @@ function unrepresentableNumber(value: number): boolean {
 /**
  * Iterative for the same reason as `reservedPayloadKeys`: it runs on the raw
  * payload and must be total at any depth a size-valid payload can reach.
+ *
+ * Exported because the transcription path (`decision-log-transcribe`) enforces the
+ * same rule: a legacy record's `data` can carry a float, an integer past ±2^53−1, or
+ * `-0`, and a draft the ledger's own builder then refuses would make the convergence
+ * decorative. The rule lives in exactly one place so the two callers cannot drift.
  */
-function unrepresentablePayloadNumbers(value: unknown): string[] {
+export function unrepresentablePayloadNumbers(value: unknown): string[] {
   const out: string[] = [];
   const stack: Array<{ v: unknown; path: string }> = [{ v: value, path: "" }];
   while (stack.length > 0) {
