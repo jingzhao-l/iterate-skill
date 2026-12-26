@@ -1106,3 +1106,92 @@ class TestConfigSchema:
         captured = capsys.readouterr()
         text = captured.out + captured.err
         assert "schema" in text and "canonical config JSON Schema" in text
+
+    def test_schema_json_error_contract_on_existing_out(
+        self, tmp_path, capsys
+    ) -> None:
+        """`config schema --json` failures must emit one JSON document on stdout."""
+        target = tmp_path / "schema.json"
+        target.write_text("old", encoding="utf-8")
+        capsys.readouterr()
+
+        code = cli_main(
+            [
+                "config",
+                "schema",
+                "--json",
+                "--out",
+                str(target),
+                "-p",
+                str(tmp_path),
+                "--no-banner",
+            ]
+        )
+        captured = capsys.readouterr()
+        assert code == 1
+        payload = json.loads(captured.out)
+        assert "already exists" in payload["error"]
+        assert captured.out.count("\n") == 1
+        assert "already exists" in captured.err
+        assert target.read_text(encoding="utf-8") == "old"
+
+    def test_schema_json_out_success_and_write_failure(
+        self, tmp_path, capsys
+    ) -> None:
+        target = tmp_path / "schema.json"
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "config",
+                "schema",
+                "--json",
+                "--out",
+                str(target),
+                "-p",
+                str(tmp_path),
+                "--no-banner",
+            ]
+        )
+        captured = capsys.readouterr()
+        assert code == 0
+        assert json.loads(captured.out) == {"written": str(target)}
+        assert json.loads(target.read_text(encoding="utf-8"))["title"]
+
+        # A directory target hits OSError; --json still yields one error doc.
+        capsys.readouterr()
+        bad = cli_main(
+            [
+                "config",
+                "schema",
+                "--json",
+                "--out",
+                str(tmp_path),
+                "--force",
+                "-p",
+                str(tmp_path),
+                "--no-banner",
+            ]
+        )
+        captured = capsys.readouterr()
+        assert bad == 1
+        assert "cannot write" in json.loads(captured.out)["error"]
+
+    def test_schema_json_error_contract_when_schema_missing_or_invalid(
+        self, tmp_path, capsys, monkeypatch
+    ) -> None:
+        import iterate_cli.doctor as doctor_mod
+
+        missing = tmp_path / "missing-schema.json"
+        monkeypatch.setattr(doctor_mod, "SCHEMA_PATH", missing)
+        capsys.readouterr()
+        assert cli_main(["config", "schema", "--json", "--no-banner"]) == 1
+        captured = capsys.readouterr()
+        assert "not found" in json.loads(captured.out)["error"]
+
+        invalid = tmp_path / "broken-schema.json"
+        invalid.write_text("{not json", encoding="utf-8")
+        monkeypatch.setattr(doctor_mod, "SCHEMA_PATH", invalid)
+        capsys.readouterr()
+        assert cli_main(["config", "schema", "--json", "--no-banner"]) == 1
+        captured = capsys.readouterr()
+        assert "cannot read config schema" in json.loads(captured.out)["error"]

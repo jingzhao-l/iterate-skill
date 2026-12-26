@@ -3704,7 +3704,9 @@ def _cmd_config(
                 json_output,
             )
             return 2
-        return run_config_schema(out=out, compact=compact, force=force)
+        return run_config_schema(
+            out=out, compact=compact, force=force, json_output=json_output
+        )
 
     if action == "set":
         # Usage errors must be exit 2 everywhere (bare `iterate`, `--json` on
