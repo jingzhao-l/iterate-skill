@@ -9,6 +9,7 @@ import { StartDialog } from "./StartDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { ChatMessage } from "../types";
 import { api } from "../api";
+import { isPanelOnProject, selectedProjectRoot } from "../chatScope";
 import { useWebUi } from "../store";
 
 // Allowed to send: running (nudge) or paused waiting for input.
@@ -55,8 +56,8 @@ export default function ChatPanel(): React.JSX.Element {
   // in the sidebar. Never badge, auto-open, or answer another project's
   // prompt from this panel — the backend would apply the answer to a run the
   // operator is not looking at.
-  const panelOnThisProject =
-    !chatStatus?.project_root || !selectedRoot || chatStatus.project_root === selectedRoot;
+  const scopeRoot = selectedProjectRoot(chatStatus, selectedRoot);
+  const panelOnThisProject = isPanelOnProject(chatStatus?.project_root, scopeRoot);
   const pendingHere =
     panelOnThisProject &&
     !!chatStatus &&
@@ -72,11 +73,13 @@ export default function ChatPanel(): React.JSX.Element {
     }
   }, [pendingHere]);
 
-  // Load history once on mount.
+  // Reload the transcript + status whenever the selected project changes:
+  // keeping the previous project's transcript/status was both misleading and
+  // routed answers to another project's run.
   useEffect(() => {
     void loadChatHistory();
     void refreshChatStatus();
-  }, []);
+  }, [selectedRoot, loadChatHistory, refreshChatStatus]);
 
   // Global shortcut ("/" or Cmd/Ctrl+K) dispatches an event to toggle the panel.
   useEffect(() => {
@@ -108,11 +111,11 @@ export default function ChatPanel(): React.JSX.Element {
 
   const handleSend = async (): Promise<void> => {
     const text = input.trim();
-    if (!text || chatSending) return;
+    if (!text || chatSending || !panelOnThisProject) return;
     setChatSending(true);
     try {
       setInput("");
-      await api.chatSend(text);
+      await api.chatSend(text, selectedRoot);
     } catch (error) {
       setInput(text);
       const message = error instanceof Error ? error.message : String(error);
@@ -131,8 +134,9 @@ export default function ChatPanel(): React.JSX.Element {
   };
 
   const runControl = async (action: "pause" | "resume" | "stop"): Promise<void> => {
+    if (!panelOnThisProject) return;
     try {
-      const result = await api.chatControl(action);
+      const result = await api.chatControl(action, selectedRoot);
       if (result.message) pushToast("info", result.message);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -162,6 +166,7 @@ export default function ChatPanel(): React.JSX.Element {
   // Quick-phrase chip: stop maps to the destructive confirmation; the other
   // phrases send a nudge via the normal chat channel.
   const handleQuickPhrase = (phrase: string): void => {
+    if (!panelOnThisProject) return;
     if (phrase === QUICK_PHRASE_STOP) {
       setConfirmStop(true);
       return;
@@ -169,7 +174,7 @@ export default function ChatPanel(): React.JSX.Element {
     if (!canSend(chatStatus?.state, chatStatus?.waiting_for) || chatSending) return;
     setChatSending(true);
     api
-      .chatSend(phrase)
+      .chatSend(phrase, selectedRoot)
       .catch((error) => {
         pushToast("error", `发送失败：${error instanceof Error ? error.message : String(error)}`);
       })
@@ -249,6 +254,7 @@ export default function ChatPanel(): React.JSX.Element {
               status={chatStatus}
               loading={chatLoading}
               busy={chatSending}
+              controlsDisabled={!panelOnThisProject}
               onControl={handleControl}
               onStart={handleStart}
             />
@@ -264,7 +270,7 @@ export default function ChatPanel(): React.JSX.Element {
                     onClick={() => {
                       setChatSending(true);
                       api
-                        .chatSend(opt.value)
+                        .chatSend(opt.value, selectedRoot)
                         .catch((error) => {
                           pushToast(
                             "error",
@@ -292,7 +298,7 @@ export default function ChatPanel(): React.JSX.Element {
                   onClick={() => {
                     setChatSending(true);
                     api
-                      .chatSend("yes")
+                      .chatSend("yes", selectedRoot)
                       .catch((error) => {
                         pushToast(
                           "error",
@@ -310,7 +316,7 @@ export default function ChatPanel(): React.JSX.Element {
                   onClick={() => {
                     setChatSending(true);
                     api
-                      .chatSend("no")
+                      .chatSend("no", selectedRoot)
                       .catch((error) => {
                         pushToast(
                           "error",
@@ -375,7 +381,11 @@ export default function ChatPanel(): React.JSX.Element {
                   key={phrase}
                   type="button"
                   className="quick-phrase"
-                  disabled={chatSending || !canSend(chatStatus?.state, chatStatus?.waiting_for)}
+                  disabled={
+                    !panelOnThisProject ||
+                    chatSending ||
+                    !canSend(chatStatus?.state, chatStatus?.waiting_for)
+                  }
                   onClick={() => handleQuickPhrase(phrase)}
                 >
                   {phrase}
@@ -384,7 +394,7 @@ export default function ChatPanel(): React.JSX.Element {
               <button
                 type="button"
                 className="quick-phrase quick-phrase-danger"
-                disabled={chatSending}
+                disabled={!panelOnThisProject || chatSending}
                 onClick={() => handleQuickPhrase(QUICK_PHRASE_STOP)}
               >
                 {QUICK_PHRASE_STOP}
@@ -402,13 +412,22 @@ export default function ChatPanel(): React.JSX.Element {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              disabled={chatSending || !canSend(chatStatus?.state, chatStatus?.waiting_for)}
+              disabled={
+                !panelOnThisProject ||
+                chatSending ||
+                !canSend(chatStatus?.state, chatStatus?.waiting_for)
+              }
               rows={2}
             />
             <button
               className="btn primary"
               onClick={() => void handleSend()}
-              disabled={chatSending || !input.trim() || !canSend(chatStatus?.state, chatStatus?.waiting_for)}
+              disabled={
+                !panelOnThisProject ||
+                chatSending ||
+                !input.trim() ||
+                !canSend(chatStatus?.state, chatStatus?.waiting_for)
+              }
             >
               {chatSending ? "发送中…" : "发送"}
             </button>

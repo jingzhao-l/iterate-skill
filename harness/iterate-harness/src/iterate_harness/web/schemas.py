@@ -679,6 +679,13 @@ class ChatRunStatus(BaseModel):
     #: run lease. The WebUI used to report ``idle`` in that case and offer to
     #: start a competing loop; this tells the operator who actually owns it.
     driver: RunDriver | None = None
+    #: Canonical root of the project selected by the request (when supplied).
+    #: Lets the UI compare paths after server-side resolution (relative paths,
+    #: trailing slashes) instead of raw sidebar text.
+    selected_root: str = ""
+    #: Foreign driver lease on the *selected* project when it differs from the
+    #: project the active in-process run belongs to (or idle selected project).
+    selected_driver: RunDriver | None = None
 
 
 class RunDriver(BaseModel):
@@ -1807,6 +1814,94 @@ class TeamDetailView(BaseModel):
     teams_root: str
     team: TeamRow
     problems: list[TeamProblem] = Field(default_factory=list)
+    commands: dict[str, str] = Field(default_factory=dict)
+
+
+class PromptSectionView(BaseModel):
+    """One runtime prompt section as projected by the prompts workbench."""
+
+    index: int = 0
+    name: str
+    kind: str = ""
+    title: str = ""
+    source: str = ""
+    chars: int = 0
+    lines: int = 0
+    preview: str = ""
+    truncated: bool = False
+
+
+class PromptSectionDetail(PromptSectionView):
+    """One prompt section with its full text and injection metadata."""
+
+    text: str = ""
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class PromptTemplateView(BaseModel):
+    """One kickoff template preset (``ih iterate review --template``)."""
+
+    name: str
+    description: str = ""
+    default: bool = False
+    dry_run_suffix: str = ""
+    normal_suffix: str = ""
+
+
+class PromptIssueView(BaseModel):
+    """One prompt/context readiness issue with a copyable remedy."""
+
+    section: str = "prompts"
+    kind: str
+    target: str = ""
+    severity: str = "warning"
+    detail: str
+    remedy: str = ""
+
+
+class PromptsSummary(BaseModel):
+    """Aggregate counts and mode flags for the prompts workbench."""
+
+    section_count: int = 0
+    total_chars: int = 0
+    truncated_section_count: int = 0
+    template_count: int = 0
+    issue_count: int = 0
+    error_count: int = 0
+    warning_count: int = 0
+    info_count: int = 0
+    severity: str = "ok"
+    coordinator_mode: bool = False
+    fast_mode: bool = False
+    memory_enabled: bool = True
+    custom_system_prompt: bool = False
+
+
+class PromptsView(BaseModel):
+    """Read-only prompt & context workbench inventory (design §17.3 P28)."""
+
+    project_root: str = ""
+    generated_at: str
+    latest_user_prompt: str = ""
+    sections: list[PromptSectionView] = Field(default_factory=list)
+    templates: list[PromptTemplateView] = Field(default_factory=list)
+    issues: list[PromptIssueView] = Field(default_factory=list)
+    summary: PromptsSummary = Field(default_factory=PromptsSummary)
+    commands: dict[str, str] = Field(default_factory=dict)
+
+
+class PromptDetailView(BaseModel):
+    """One prompt section (full text) or kickoff template in detail."""
+
+    generated_at: str
+    project_root: str
+    kind: str
+    name: str
+    present: bool = True
+    note: str = ""
+    section: PromptSectionDetail | None = None
+    template: PromptTemplateView | None = None
+    issues: list[PromptIssueView] = Field(default_factory=list)
     commands: dict[str, str] = Field(default_factory=dict)
 
 

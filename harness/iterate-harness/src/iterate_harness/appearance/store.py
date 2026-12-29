@@ -7,7 +7,7 @@ adds its own ``confirm=true`` + audit on top.
 
 from __future__ import annotations
 
-from iterate_harness.config.settings import load_settings, save_settings
+from iterate_harness.config.settings import load_settings_for_update, save_settings
 from iterate_harness.output_styles.loader import scan_output_styles
 from iterate_harness.themes.loader import list_themes
 from iterate_harness.voice.voice_mode import toggle_voice_mode
@@ -25,7 +25,7 @@ def set_theme(name: str) -> str:
         raise AppearanceStoreError(
             f"未知主题 {value!r}；可用主题：{', '.join(available)}"
         )
-    settings = load_settings()
+    settings = load_settings_for_update()
     settings.theme = value
     save_settings(settings)
     return value
@@ -39,7 +39,7 @@ def set_output_style(name: str) -> str:
         raise AppearanceStoreError(
             f"未知输出样式 {value!r}；可用样式：{', '.join(available)}"
         )
-    settings = load_settings()
+    settings = load_settings_for_update()
     settings.output_style = value
     save_settings(settings)
     return value

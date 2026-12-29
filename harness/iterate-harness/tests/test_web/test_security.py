@@ -42,6 +42,22 @@ class TestLoopback:
         assert not is_loopback("")
         assert not is_loopback(None)  # type: ignore[arg-type]
 
+    def test_accepts_bracketed_ipv6_with_or_without_port(self):
+        assert is_loopback("[::1]")
+        assert is_loopback("[::1]:5173")
+        assert is_loopback("[0:0:0:0:0:0:0:1]:8080")
+
+    def test_accepts_hostname_or_ipv4_with_port(self):
+        assert is_loopback("127.0.0.1:8080")
+        assert is_loopback("localhost:5173")
+
+    def test_rejects_malformed_or_remote_ports(self):
+        assert not is_loopback("[::1]evil")
+        assert not is_loopback("[::1]:notaport")
+        assert not is_loopback("localhost:notaport")
+        assert not is_loopback("evil.example.com:80")
+        assert not is_loopback("[2001:db8::1]:80")
+
 
 class TestLoopbackOrigin:
     def test_none_is_allowed(self):
@@ -54,6 +70,16 @@ class TestLoopbackOrigin:
         assert is_loopback_origin("http://127.0.0.1:8787")
         assert is_loopback_origin("https://localhost:8443")
         assert is_loopback_origin("http://[::1]:5173")
+        assert is_loopback_origin("http://[::1]")
+        assert is_loopback_origin("http://localhost")
+        assert is_loopback_origin("http://127.0.0.1:5173/path?x=1")
+
+    def test_rejects_remote_origin(self):
+        assert not is_loopback_origin("http://evil.example.com")
+        assert not is_loopback_origin("http://192.168.1.5")
+        assert not is_loopback_origin("http://[2001:db8::1]:5173")
+        assert not is_loopback_origin("http://[::1]evil.example.com")
+        assert not is_loopback_origin("http://localhost.evil.example.com:5173")
 
     def test_rejects_remote_origin(self):
         assert not is_loopback_origin("http://evil.example.com")

@@ -5,6 +5,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
+import {
+  driverForSelectedProject,
+  isPanelOnProject,
+  selectedProjectRoot,
+} from "../chatScope";
 import { ConvergenceChart } from "../components/ConvergenceChart";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { StartDialog } from "../components/StartDialog";
@@ -123,7 +128,7 @@ export default function Dashboard(): React.JSX.Element {
   const handleControl = async (action: "pause" | "resume" | "stop"): Promise<void> => {
     setControlling(true);
     try {
-      const result = await api.chatControl(action);
+      const result = await api.chatControl(action, controlRoot);
       if (result.message) pushToast("info", result.message);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -167,17 +172,19 @@ export default function Dashboard(): React.JSX.Element {
   // which project the panel is bound to (see below) and the start button is
   // not disabled with a claim about *this* project that is false.
   const panelRoot = chatStatus?.project_root || "";
-  const selectedRoot = status.project_root || "";
-  const panelOnThisProject =
-    !panelRoot || !selectedRoot || panelRoot === selectedRoot;
-  const runState = chatStatus?.state;
+  const selectedRoot = selectedProjectRoot(chatStatus, status.project_root || "");
+  const panelOnThisProject = isPanelOnProject(panelRoot, selectedRoot);
+  // The process singleton may hold run state for another project; only the
+  // selected project's run (or its own foreign driver) belongs on this page.
+  const liveChatStatus = panelOnThisProject ? chatStatus : null;
+  const runState = liveChatStatus?.state;
   const runActive =
     panelOnThisProject &&
     (runState === "running" || runState === "starting" || runState === "paused");
   // Another process owns this project's loop (the console, typically). We must
   // not offer to start a competing run, and we must say who is driving rather
   // than showing a misleading "空闲".
-  const driver = chatStatus?.driver ?? null;
+  const driver = driverForSelectedProject(chatStatus, selectedRoot);
   const runLocked = runActive || driver !== null;
   // While the chat status is still loading we can't tell whether a run is
   // active — keep the launch button disabled instead of risking a duplicate
@@ -187,12 +194,12 @@ export default function Dashboard(): React.JSX.Element {
   // Persistent run-status banner, decoupled from the chat panel: it reads the
   // real status source (store.status converged + store.chatStatus run state fed
   // by the SSE run-state/progress-update events and the REST poll fallback).
-  const liveConverged = status.converged === true || chatStatus?.converged === true;
-  const chatState = chatStatus?.state;
+  const liveConverged = status.converged === true || liveChatStatus?.converged === true;
+  const chatState = liveChatStatus?.state;
   const waitingForInput =
-    chatStatus?.waiting_for === "permission" ||
-    chatStatus?.waiting_for === "user_select" ||
-    chatStatus?.waiting_for === "user_prompt";
+    liveChatStatus?.waiting_for === "permission" ||
+    liveChatStatus?.waiting_for === "user_select" ||
+    liveChatStatus?.waiting_for === "user_prompt";
   // Precedence is by RECENCY, not by severity: a stale ``error`` from a run
   // that already ended must not mask a live driver or a run the operator just
   // started (it is only cleared by the next start/reset, so it could
@@ -218,7 +225,7 @@ export default function Dashboard(): React.JSX.Element {
   } else if (liveConverged) {
     bannerLabel = "已收敛";
     bannerKind = "converged";
-  } else if (chatStatus?.error) {
+  } else if (liveChatStatus?.error) {
     bannerLabel = "上次运行失败";
     bannerKind = "failed";
   } else if (chatState === "stopped") {
@@ -260,10 +267,10 @@ export default function Dashboard(): React.JSX.Element {
           </span>
         )}
         {waitingForInput && <span className="waiting-tag">需要你的输入</span>}
-        {chatStatus?.run_id && (
+        {liveChatStatus?.run_id && (
           <span className="muted mono run-banner-id">
-            运行 #{chatStatus.run_id}
-            {chatStatus.project_root ? ` · ${chatStatus.project_root}` : ""}
+            运行 #{liveChatStatus.run_id}
+            {liveChatStatus.project_root ? ` · ${liveChatStatus.project_root}` : ""}
           </span>
         )}
         <div className="run-banner-controls">
@@ -281,9 +288,11 @@ export default function Dashboard(): React.JSX.Element {
             <button
               className="btn"
               onClick={() => void handleControl("resume")}
-              disabled={controlling || chatStatus?.waiting_for !== "user_select"}
+              disabled={
+                controlling || liveChatStatus?.waiting_for !== "user_select"
+              }
               title={
-                chatStatus?.waiting_for === "user_select"
+                liveChatStatus?.waiting_for === "user_select"
                   ? "恢复运行"
                   : "当前是提问/权限请求，请直接在下方回答（继续仅用于选择菜单）"
               }

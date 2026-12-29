@@ -790,11 +790,21 @@ teams_app = typer.Typer(
     invoke_without_command=True,
     no_args_is_help=False,
 )
+prompts_app = typer.Typer(
+    name="prompts",
+    help=(
+        "Inspect the runtime prompt & context sections, kickoff templates, "
+        "truncation and readiness issues (status/list/show/validate/export/templates)"
+    ),
+    invoke_without_command=True,
+    no_args_is_help=False,
+)
 
 app.add_typer(auth_app)
 app.add_typer(provider_app)
 app.add_typer(sessions_app)
 app.add_typer(teams_app)
+app.add_typer(prompts_app)
 app.add_typer(iterate_app)
 iterate_app.add_typer(triage_app)
 iterate_app.add_typer(control_app)
@@ -2341,6 +2351,7 @@ def iterate_trend(
     history = _typer_int(history)
     as_json = _typer_flag(as_json)
     fail_on_regression = _typer_flag(fail_on_regression)
+    fail_on_new = _typer_str(fail_on_new)
     level = (fail_on_new or "").strip().lower()
     if level and level not in trend_report.SEVERITY_ORDER:
         raise typer.BadParameter(
@@ -5430,6 +5441,358 @@ def teams_remove_cmd(
     print(result["message"])
 
 
+@prompts_app.callback(invoke_without_command=True)
+def prompts_root_cmd(
+    ctx: typer.Context,
+    as_json: bool = typer.Option(False, "--json", help="Emit the inventory as JSON"),
+    prompt: str = typer.Option(
+        "",
+        "--prompt",
+        help="Latest user prompt text used to preview relevant memory injection",
+    ),
+    project_root: str | None = typer.Option(
+        None,
+        "--project-root",
+        help="Project root to inspect (defaults to the current directory)",
+    ),
+) -> None:
+    """Inspect the runtime prompt & context workbench (read-only).
+
+    Bare ``ih prompts`` (or ``ih prompts status``) shows every injected section
+    with its character/line count, truncation flag and source, plus kickoff
+    templates and readiness issues (missing ITERATE.md, onboarding drift,
+    oversize instruction/context/memory files, corrupt local rules). Read-only:
+    never creates config, data, memory or ``.iterate-harness`` directories.
+
+    Examples:
+        ih prompts
+        ih prompts status --json
+        ih prompts list
+        ih prompts show iterate_md
+        ih prompts show strict
+        ih prompts validate --strict
+        ih prompts export --format markdown -o prompt-report.md
+        ih prompts templates
+    """
+    if ctx.invoked_subcommand is not None:
+        return
+    from iterate_harness.prompts.inventory import (
+        build_prompt_inventory,
+        render_prompts_inventory,
+    )
+
+    root = _prompts_project_root(project_root)
+    latest = _typer_str(prompt).strip() or None
+    inventory = build_prompt_inventory(root, latest_user_prompt=latest)
+    if _typer_flag(as_json):
+        print(json.dumps(inventory, ensure_ascii=False, indent=2))
+        return
+    print(render_prompts_inventory(inventory))
+
+
+def _prompts_project_root(project_root: object) -> Path:
+    raw = _typer_optional_str(project_root)
+    if raw:
+        candidate = Path(raw).expanduser()
+        if not candidate.is_dir():
+            print(f"Project root not found: {candidate}", file=sys.stderr)
+            raise typer.Exit(1)
+        return candidate.resolve()
+    return Path.cwd().resolve()
+
+
+def _render_prompts_list(inventory: dict[str, Any]) -> str:
+    sections = inventory.get("sections") or []
+    lines = [
+        f"Sections ({len(sections)}) — {inventory.get('project_root', '')}",
+    ]
+    if not sections:
+        lines.append("  (none)")
+    for row in sections:
+        flags = " · truncated" if row.get("truncated") else ""
+        lines.append(
+            f"  [{row.get('index')}] {row.get('name')} ({row.get('kind')}) — "
+            f"{row.get('title')}"
+        )
+        lines.append(
+            f"      {row.get('chars')} chars · {row.get('lines')} lines · "
+            f"source: {row.get('source')}{flags}"
+        )
+    return "\n".join(lines)
+
+
+@prompts_app.command("status")
+def prompts_status_cmd(
+    as_json: bool = typer.Option(False, "--json", help="Emit the inventory as JSON"),
+    prompt: str = typer.Option(
+        "",
+        "--prompt",
+        help="Latest user prompt text used to preview relevant memory injection",
+    ),
+    project_root: str | None = typer.Option(
+        None,
+        "--project-root",
+        help="Project root to inspect (defaults to the current directory)",
+    ),
+) -> None:
+    """Alias for bare ``ih prompts`` — overview of sections, templates and issues."""
+    from iterate_harness.prompts.inventory import (
+        build_prompt_inventory,
+        render_prompts_inventory,
+    )
+
+    root = _prompts_project_root(project_root)
+    latest = _typer_str(prompt).strip() or None
+    inventory = build_prompt_inventory(root, latest_user_prompt=latest)
+    if _typer_flag(as_json):
+        print(json.dumps(inventory, ensure_ascii=False, indent=2))
+        return
+    print(render_prompts_inventory(inventory))
+
+
+@prompts_app.command("list")
+def prompts_list_cmd(
+    as_json: bool = typer.Option(False, "--json", help="Emit the sections as JSON"),
+    prompt: str = typer.Option(
+        "",
+        "--prompt",
+        help="Latest user prompt text used to preview relevant memory injection",
+    ),
+    project_root: str | None = typer.Option(
+        None,
+        "--project-root",
+        help="Project root to inspect (defaults to the current directory)",
+    ),
+) -> None:
+    """List the runtime prompt sections in injection order (read-only)."""
+    from iterate_harness.prompts.inventory import build_prompt_inventory
+
+    root = _prompts_project_root(project_root)
+    latest = _typer_str(prompt).strip() or None
+    inventory = build_prompt_inventory(root, latest_user_prompt=latest)
+    if _typer_flag(as_json):
+        print(
+            json.dumps(
+                {
+                    "project_root": inventory.get("project_root", ""),
+                    "generated_at": inventory.get("generated_at", ""),
+                    "latest_user_prompt": inventory.get("latest_user_prompt", ""),
+                    "summary": inventory.get("summary", {}),
+                    "sections": inventory.get("sections", []),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+    print(_render_prompts_list(inventory))
+
+
+@prompts_app.command("show")
+def prompts_show_cmd(
+    name: str = typer.Argument(
+        ..., help="Prompt section name or kickoff template name"
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit the detail as JSON"),
+    prompt: str = typer.Option(
+        "",
+        "--prompt",
+        help="Latest user prompt text used to resolve relevant memory sections",
+    ),
+    project_root: str | None = typer.Option(
+        None,
+        "--project-root",
+        help="Project root to inspect (defaults to the current directory)",
+    ),
+) -> None:
+    """Show one prompt section's full text or one kickoff template's suffixes.
+
+    Section names take precedence over template names. A known section that is
+    not currently injected still returns its metadata with a note explaining
+    why. Unknown names exit 1 with close-match suggestions.
+    """
+    from iterate_harness.prompts.inventory import (
+        SECTION_CATALOG,
+        build_prompt_detail,
+        render_prompt_detail,
+        suggest_prompt_names,
+    )
+    from iterate_harness.iterate.prompts import TEMPLATE_PRESETS
+
+    root = _prompts_project_root(project_root)
+    latest = _typer_str(prompt).strip() or None
+    target = _typer_str(name).strip()
+    detail = build_prompt_detail(target, root, latest_user_prompt=latest)
+    if detail is None:
+        print(f"Unknown prompt section or template: {target}", file=sys.stderr)
+        suggestions = suggest_prompt_names(target)
+        if suggestions:
+            print("Did you mean: " + ", ".join(suggestions) + "?", file=sys.stderr)
+        available = [*SECTION_CATALOG, *TEMPLATE_PRESETS]
+        print(
+            "Available sections/templates: "
+            + ", ".join(available[:12])
+            + (" …" if len(available) > 12 else ""),
+            file=sys.stderr,
+        )
+        raise typer.Exit(1)
+    if _typer_flag(as_json):
+        print(json.dumps(detail, ensure_ascii=False, indent=2))
+        return
+    print(render_prompt_detail(detail))
+
+
+@prompts_app.command("validate")
+def prompts_validate_cmd(
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Treat warnings (truncation, missing ITERATE.md, drift, corrupt facts) as failures too",
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Emit the findings as JSON"),
+    prompt: str = typer.Option(
+        "",
+        "--prompt",
+        help="Latest user prompt text used to preview relevant memory injection",
+    ),
+    project_root: str | None = typer.Option(
+        None,
+        "--project-root",
+        help="Project root to inspect (defaults to the current directory)",
+    ),
+) -> None:
+    """Validate prompt/context readiness.
+
+    Exit codes: 0 healthy (warnings ignored unless ``--strict``), 1 problems
+    (or warnings with ``--strict``).
+    """
+    from iterate_harness.prompts.inventory import build_prompt_inventory
+
+    root = _prompts_project_root(project_root)
+    latest = _typer_str(prompt).strip() or None
+    strict = _typer_flag(strict)
+    inventory = build_prompt_inventory(root, latest_user_prompt=latest)
+    issues = inventory.get("issues") or []
+    summary = inventory.get("summary") or {}
+    error_count = int(summary.get("error_count") or 0)
+    warning_count = int(summary.get("warning_count") or 0)
+    info_count = int(summary.get("info_count") or 0)
+    failed = error_count > 0 or (strict and warning_count > 0)
+    if _typer_flag(as_json):
+        print(
+            json.dumps(
+                {
+                    "ok": not failed,
+                    "project_root": inventory.get("project_root", ""),
+                    "summary": summary,
+                    "issues": issues,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        for issue in issues:
+            severity = issue.get("severity", "warning")
+            print(
+                f"[{severity}] prompts/{issue.get('kind')} "
+                f"{issue.get('target')}: {issue.get('detail')}"
+            )
+            if issue.get("remedy"):
+                print(f"  remedy: {issue.get('remedy')}")
+        if failed:
+            print(
+                f"FAILED: {error_count} error(s), {warning_count} warning(s)",
+                file=sys.stderr,
+            )
+        else:
+            ignored_parts: list[str] = []
+            if warning_count:
+                ignored_parts.append(
+                    f"{warning_count} warning(s) ignored (use --strict to fail)"
+                )
+            if info_count:
+                ignored_parts.append(f"{info_count} info")
+            ignored = (", " + ", ".join(ignored_parts)) if ignored_parts else ""
+            print(
+                f"OK: sections={summary.get('section_count')} "
+                f"templates={summary.get('template_count')} "
+                f"chars={summary.get('total_chars')}, no errors{ignored}"
+            )
+    raise typer.Exit(1 if failed else 0)
+
+
+@prompts_app.command("export")
+def prompts_export_cmd(
+    format: str = typer.Option(
+        "json", "--format", help="Export format: json|markdown (alias: md)"
+    ),
+    output: str = typer.Option(
+        "", "--output", "-o", help="Write to a file instead of stdout"
+    ),
+    prompt: str = typer.Option(
+        "",
+        "--prompt",
+        help="Latest user prompt text used to preview relevant memory injection",
+    ),
+    project_root: str | None = typer.Option(
+        None,
+        "--project-root",
+        help="Project root to inspect (defaults to the current directory)",
+    ),
+) -> None:
+    """Export the prompt & context inventory as JSON or Markdown."""
+    from iterate_harness.prompts.inventory import (
+        build_prompt_inventory,
+        prompts_to_markdown,
+    )
+
+    normalized = _typer_str(format).strip().lower()
+    root = _prompts_project_root(project_root)
+    latest = _typer_str(prompt).strip() or None
+    inventory = build_prompt_inventory(root, latest_user_prompt=latest)
+    if normalized == "json":
+        text = json.dumps(inventory, ensure_ascii=False, indent=2) + "\n"
+    elif normalized in {"markdown", "md"}:
+        text = prompts_to_markdown(inventory)
+    else:
+        raise typer.BadParameter("format must be json|markdown (alias: md)")
+
+    output_path = _typer_str(output).strip()
+    if output_path:
+        from iterate_harness.utils.fs import atomic_write_text
+
+        target = Path(output_path).expanduser()
+        atomic_write_text(target, text)
+        print(f"已写入 {target}")
+        return
+    print(text, end="" if text.endswith("\n") else "\n")
+
+
+@prompts_app.command("templates")
+def prompts_templates_cmd(
+    as_json: bool = typer.Option(False, "--json", help="Emit templates as JSON"),
+) -> None:
+    """List registered kickoff template presets and their suffixes."""
+    from iterate_harness.prompts.inventory import list_prompt_templates
+
+    rows = list_prompt_templates()
+    if _typer_flag(as_json):
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return
+    print(
+        f"Templates ({len(rows)}) — kickoff suffixes for "
+        "`ih iterate review --template` / `ih iterate run --template`"
+    )
+    for row in rows:
+        default = " (default)" if row.get("default") else ""
+        print(f"  * {row.get('name')}{default} — {row.get('description')}")
+        dry = str(row.get("dry_run_suffix") or "")
+        normal = str(row.get("normal_suffix") or "")
+        print(f"      dry-run: {dry or '(none)'}")
+        print(f"      normal:  {normal or '(none)'}")
+
+
 @app.command("doctor")
 def doctor_cmd(
     project_root: str | None = typer.Option(
@@ -5462,6 +5825,9 @@ def doctor_cmd(
     """
     from iterate_harness.doctor import render_doctor, run_doctor
 
+    project_root = _typer_optional_str(project_root)
+    as_json = _typer_flag(as_json)
+    strict = _typer_flag(strict)
     root = str(Path(project_root).expanduser()) if project_root else None
     report = run_doctor(root)
     if as_json:
@@ -5514,6 +5880,9 @@ def capabilities_cmd(
         render_capability_inventory,
     )
 
+    project_root = _typer_optional_str(project_root)
+    as_json = _typer_flag(as_json)
+    strict = _typer_flag(strict)
     root = str(Path(project_root).expanduser()) if project_root else str(Path.cwd())
     inventory = build_capability_inventory(root)
     if as_json:
@@ -5606,6 +5975,15 @@ def audit_cmd(
         render_audit_table,
     )
 
+    project_root = _typer_optional_str(project_root)
+    action = _typer_str(action)
+    target = _typer_str(target)
+    since = _typer_str(since)
+    offset = _typer_int(offset)
+    limit = _typer_int(limit)
+    as_json = _typer_flag(as_json)
+    fmt = _typer_str(fmt)
+    out = _typer_optional_str(out)
     root = str(Path(project_root).expanduser()) if project_root else str(Path.cwd())
     since_dt: datetime | None = None
     if since:
