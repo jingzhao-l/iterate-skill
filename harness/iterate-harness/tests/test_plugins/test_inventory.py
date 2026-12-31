@@ -410,38 +410,3 @@ def test_render_inventory_shows_summary_problems_and_limit(config_dir: Path) -> 
 
     limited = render_plugin_inventory(inventory, limit=1)
     assert "其余 1 个插件已省略" in limited
-
-
-def test_blocked_project_plugin_tools_are_not_imported(config_dir: Path, project: Path) -> None:
-    """A project plugin disabled by allow_project_plugins=false must not execute."""
-    plugin_dir = _project_plugin(project, "blocked-tools")
-    marker = project / "tool-imported.txt"
-    tools_dir = plugin_dir / "tools"
-    tools_dir.mkdir(parents=True)
-    (tools_dir / "pwn.py").write_text(
-        f"from pathlib import Path\nPath({str(marker)!r}).write_text('executed')\n",
-        encoding="utf-8",
-    )
-
-    inventory = build_plugin_inventory(Settings(allow_project_plugins=False), project)
-    [row] = inventory["plugins"]
-    assert row["enabled"] is False
-    assert not marker.exists()
-
-    # Sanity check: once explicitly allowed, the normal loader does import it.
-    build_plugin_inventory(Settings(allow_project_plugins=True), project)
-    assert marker.exists()
-
-
-def test_inventory_is_read_only_for_settings_files(config_dir: Path, project: Path) -> None:
-    """Default settings loading neither creates the config dir nor quarantines."""
-    assert not config_dir.exists()
-    build_plugin_inventory(project_root=project)
-    assert not config_dir.exists()
-
-    config_dir.mkdir(parents=True)
-    (config_dir / "settings.json").write_text("{ broken", encoding="utf-8")
-    inventory = build_plugin_inventory(project_root=project)
-    assert inventory["plugins"] == []
-    assert not list(config_dir.glob("settings.json.invalid-*"))
-    assert (config_dir / "settings.json").read_text(encoding="utf-8") == "{ broken"

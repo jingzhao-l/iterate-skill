@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 from typing import Iterable
 
-from iterate_harness.config.paths import get_config_dir, resolve_config_dir
+from iterate_harness.config.paths import get_config_dir
 from iterate_harness.config.settings import Settings
 from iterate_harness.config.settings import load_settings
 from iterate_harness.skills._frontmatter import (
@@ -64,7 +64,7 @@ def load_user_skills() -> list[SkillDefinition]:
     but ``ih capabilities`` / ``ih skills`` / a runtime construction must not
     write to the user's config just to answer a read-only question.
     """
-    return load_skills_from_dirs([resolve_config_dir() / "skills"], source="user")
+    return load_skills_from_dirs([get_config_dir() / "skills"], source="user")
 
 
 def load_skills_from_dirs(

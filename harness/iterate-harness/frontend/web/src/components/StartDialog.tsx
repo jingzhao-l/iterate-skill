@@ -197,9 +197,6 @@ export function StartDialog({ onClose, onStarted }: StartDialogProps): React.JSX
         message: "正在启动…",
       });
       onStarted();
-      // Replace the optimistic raw-path status with the server-canonical
-      // snapshot (resolved root + authoritative state).
-      void useWebUi.getState().refreshChatStatus();
     } catch (startError) {
       const message = startError instanceof Error ? startError.message : String(startError);
       setError(message);

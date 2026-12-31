@@ -1038,52 +1038,6 @@ def _quarantine_invalid_settings(config_path: Path, exc: Exception) -> None:
         log.warning("Could not preserve invalid settings file %s: %s", config_path, backup_exc)
 
 
-def _load_settings_model(
-    config_path: Path,
-    *,
-    quarantine: bool,
-) -> Settings:
-    """Read one settings file into a materialized model (never applies env).
-
-    ``quarantine=True`` preserves an unparseable file next to itself (the
-    write-side behavior); ``quarantine=False`` is for read-only inspectors that
-    must not create or rewrite any file.
-    """
-    if config_path.exists():
-        try:
-            raw = json.loads(config_path.read_text(encoding="utf-8"))
-            settings = Settings.model_validate(raw)
-        except ValidationError as exc:
-            # ``ValidationError`` subclasses ValueError, so it must be caught
-            # first: a syntactically valid file with the wrong value types
-            # used to escape this handler and crash the CLI on startup.
-            if quarantine:
-                _quarantine_invalid_settings(config_path, exc)
-            else:
-                log.warning("Invalid settings in %s: %s — using defaults", config_path, exc)
-            return Settings().materialize_active_profile()
-        except (json.JSONDecodeError, ValueError, TypeError, OSError, UnicodeDecodeError) as exc:
-            # OSError/UnicodeDecodeError included: an unreadable or non-UTF-8
-            # file must degrade like a malformed one instead of crashing.
-            if quarantine:
-                _quarantine_invalid_settings(config_path, exc)
-            else:
-                log.warning("Unreadable settings in %s: %s — using defaults", config_path, exc)
-            return Settings().materialize_active_profile()
-        if "profiles" not in raw or "active_profile" not in raw:
-            profile_name, profile = _profile_from_flat_settings(settings)
-            merged_profiles = settings.merged_profiles()
-            merged_profiles[profile_name] = profile
-            settings = settings.model_copy(
-                update={
-                    "active_profile": profile_name,
-                    "profiles": merged_profiles,
-                }
-            )
-        return settings.materialize_active_profile()
-    return Settings().materialize_active_profile()
-
-
 def load_settings(config_path: Path | None = None) -> Settings:
     """Load settings from config file, merging with defaults.
 
@@ -1098,40 +1052,34 @@ def load_settings(config_path: Path | None = None) -> Settings:
 
         config_path = get_config_file_path()
 
-    return _apply_env_overrides(_load_settings_model(config_path, quarantine=True))
+    if config_path.exists():
+        try:
+            raw = json.loads(config_path.read_text(encoding="utf-8"))
+            settings = Settings.model_validate(raw)
+        except ValidationError as exc:
+            # ``ValidationError`` subclasses ValueError, so it must be caught
+            # first: a syntactically valid file with the wrong value types
+            # used to escape this handler and crash the CLI on startup.
+            _quarantine_invalid_settings(config_path, exc)
+            return _apply_env_overrides(Settings().materialize_active_profile())
+        except (json.JSONDecodeError, ValueError, TypeError, OSError, UnicodeDecodeError) as exc:
+            # OSError/UnicodeDecodeError included: an unreadable or non-UTF-8
+            # file must degrade like a malformed one instead of crashing.
+            _quarantine_invalid_settings(config_path, exc)
+            return _apply_env_overrides(Settings().materialize_active_profile())
+        if "profiles" not in raw or "active_profile" not in raw:
+            profile_name, profile = _profile_from_flat_settings(settings)
+            merged_profiles = settings.merged_profiles()
+            merged_profiles[profile_name] = profile
+            settings = settings.model_copy(
+                update={
+                    "active_profile": profile_name,
+                    "profiles": merged_profiles,
+                }
+            )
+        return _apply_env_overrides(settings.materialize_active_profile())
 
-
-def load_settings_readonly(config_path: Path | None = None) -> Settings:
-    """Load settings for read-only inspectors without touching the filesystem.
-
-    Like :func:`load_settings` (including environment overrides), but resolves
-    the default path without creating the config directory and reports a
-    malformed file only in the log — never copies/quarantines it. Inventories
-    and GET routes use this so a read can never create or mutate config files.
-    """
-    if config_path is None:
-        from iterate_harness.config.paths import resolve_config_file_path
-
-        config_path = resolve_config_file_path()
-
-    return _apply_env_overrides(_load_settings_model(config_path, quarantine=False))
-
-
-def load_settings_for_update(config_path: Path | None = None) -> Settings:
-    """Load the on-disk settings for a targeted write (no env overrides).
-
-    A setter that changes one persisted preference (theme, voice mode, ...)
-    must not stamp environment-derived values (``ITERATE_MODEL``,
-    ``ANTHROPIC_BASE_URL``, ...) into ``settings.json``. Environment overrides
-    stay in effect at runtime via :func:`load_settings`; this loads what the
-    file itself holds so saving preserves only the file's own fields.
-    """
-    if config_path is None:
-        from iterate_harness.config.paths import get_config_file_path
-
-        config_path = get_config_file_path()
-
-    return _load_settings_model(config_path, quarantine=True)
+    return _apply_env_overrides(Settings().materialize_active_profile())
 
 
 def save_settings(settings: Settings, config_path: Path | None = None) -> None:

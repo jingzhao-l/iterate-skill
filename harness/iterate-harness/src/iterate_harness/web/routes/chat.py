@@ -96,43 +96,13 @@ async def start_run(
 
 
 @router.get("/chat/status", response_model=ChatRunStatus)
-async def chat_status(
-    request: Request,
-    project_root: str = Query("", description="Project root (defaults to app/CWD)"),
-) -> ChatRunStatus:
+async def chat_status() -> ChatRunStatus:
     """Live run-state snapshot for the chat panel.
 
     Includes the cross-process run lease probe, so a project the console is
-    iterating reports its real driver instead of a misleading ``idle``. An
-    explicit ``project_root`` scopes the probe to the selected project (even
-    before this process starts a run there).
+    iterating reports its real driver instead of a misleading ``idle``.
     """
-    if project_root.strip() or getattr(request.app.state, "project_root", ""):
-        return await run_manager.astatus(_resolve_project(request, project_root))
     return await run_manager.astatus()
-
-
-def _ensure_run_scope(project_root: str) -> None:
-    """Reject acting on a run bound to a different project root (HTTP 409)."""
-    bound = run_manager.project_root
-    if not bound:
-        return
-    try:
-        bound_root = str(Path(bound).resolve())
-    except (OSError, RuntimeError):
-        bound_root = bound
-    try:
-        request_root = str(Path(project_root).resolve())
-    except (OSError, RuntimeError):
-        request_root = project_root
-    if bound_root != request_root:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "当前运行绑定在另一个项目："
-                f"{bound_root}；请先在侧栏切换到该项目再操作（请求：{request_root}）"
-            ),
-        )
 
 
 @router.get("/chat/history", response_model=list[ChatMessage])
@@ -159,13 +129,9 @@ async def chat_history(
 @router.post("/chat/message", response_model=dict[str, Any])
 async def send_message(
     body: SendMessageRequest,
-    request: Request,
-    project_root: str = Query("", description="Project root (defaults to app/CWD)"),
 ) -> dict[str, Any]:
     """Send one chat message: answers a pending engine request, or nudges a
     running loop at the next round boundary (design §18.1 督促注入)."""
-    root = _resolve_project(request, project_root)
-    _ensure_run_scope(root)
     try:
         return await run_manager.send_message(body.content)
     except RunManagerError as exc:
@@ -175,12 +141,8 @@ async def send_message(
 @router.post("/chat/control", response_model=dict[str, Any])
 async def control_run(
     body: ControlRequest,
-    request: Request,
-    project_root: str = Query("", description="Project root (defaults to app/CWD)"),
 ) -> dict[str, Any]:
     """Apply a run control command: ``pause`` / ``resume`` / ``stop``."""
-    root = _resolve_project(request, project_root)
-    _ensure_run_scope(root)
     try:
         return await run_manager.control(body.action)
     except RunManagerError as exc:
@@ -211,7 +173,6 @@ async def reset_run(
     # ``project_root``/``run_id``, and the audit entry needs both the run it
     # cancelled and the project whose journal records it.
     root = _resolve_project(request, project_root)
-    _ensure_run_scope(root)
     run_id = run_manager.run_id
     await run_manager.reset()
     # Audit off the event loop: this is an async route, and the journal

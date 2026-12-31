@@ -3,7 +3,6 @@
 // layer is mocked because api.ts touches window/sessionStorage at import time.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../api";
 import { applyProgressEvent, applyRunStateEvent, useWebUi } from "../store";
 
 vi.mock("../api", () => ({
@@ -132,102 +131,6 @@ describe("store chat state", () => {
       "m1",
       "m2",
     ]);
-  });
-});
-
-describe("project switching", () => {
-  beforeEach(() => {
-    useWebUi.setState({
-      projectRoot: "/a",
-      chatMessages: [
-        { id: "a1", role: "user", kind: "text", content: "A", timestamp: "t" },
-      ],
-      chatStatus: {
-        state: "running",
-        run_id: "run-a",
-        mode: "run",
-        project_root: "/a",
-        round: 1,
-        new_findings: 0,
-        total_findings: 0,
-        cost_usd: 0,
-        converged: false,
-        waiting_for: "none",
-        question: null,
-        options: null,
-        permission: null,
-        error: null,
-        message: "",
-      },
-      chatError: "old error",
-      chatLoading: true,
-      chatSending: true,
-    });
-    vi.mocked(api.chatStatus).mockReset();
-    vi.mocked(api.chatHistory).mockReset();
-  });
-
-  it("clears chat transcript, status and flags when switching projects", () => {
-    useWebUi.getState().setProjectRoot("/b");
-    const state = useWebUi.getState();
-    expect(state.projectRoot).toBe("/b");
-    expect(state.chatMessages).toEqual([]);
-    expect(state.chatStatus).toBeNull();
-    expect(state.chatError).toBeNull();
-    expect(state.chatLoading).toBe(false);
-    expect(state.chatSending).toBe(false);
-  });
-
-  it("drops a chat status response that arrives after switching projects", async () => {
-    let resolveA!: (value: unknown) => void;
-    const pendingA = new Promise((resolve) => {
-      resolveA = resolve;
-    });
-    vi.mocked(api.chatStatus).mockReturnValueOnce(pendingA as never);
-    const stale = useWebUi.getState().refreshChatStatus();
-    useWebUi.getState().setProjectRoot("/b");
-    resolveA({
-      state: "running",
-      run_id: "run-a",
-      mode: "run",
-      project_root: "/a",
-      round: 1,
-      new_findings: 0,
-      total_findings: 0,
-      cost_usd: 0,
-      converged: false,
-      waiting_for: "none",
-      question: null,
-      options: null,
-      permission: null,
-      error: null,
-      message: "",
-    });
-    await stale;
-    expect(useWebUi.getState().chatStatus).toBeNull();
-  });
-
-  it("drops a chat history response that arrives after switching projects", async () => {
-    let resolveA!: (value: unknown) => void;
-    const pendingA = new Promise((resolve) => {
-      resolveA = resolve;
-    });
-    vi.mocked(api.chatHistory).mockReturnValueOnce(pendingA as never);
-    const stale = useWebUi.getState().loadChatHistory();
-    useWebUi.getState().setProjectRoot("/b");
-    resolveA([{ id: "a1", role: "user", kind: "text", content: "A", timestamp: "t" }]);
-    await stale;
-    expect(useWebUi.getState().chatMessages).toEqual([]);
-  });
-
-  it("applies a chat history response for the still-selected project", async () => {
-    vi.mocked(api.chatHistory).mockResolvedValueOnce([
-      { id: "b1", role: "user", kind: "text", content: "B", timestamp: "t" },
-    ]);
-    useWebUi.getState().setProjectRoot("/b");
-    await useWebUi.getState().loadChatHistory();
-    expect(useWebUi.getState().chatMessages.map((m) => m.content)).toEqual(["B"]);
-    expect(api.chatHistory).toHaveBeenCalledWith("/b");
   });
 });
 

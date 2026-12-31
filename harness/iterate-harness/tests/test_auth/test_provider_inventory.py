@@ -867,28 +867,3 @@ def test_text_and_markdown_rendering_include_actionable_sections(
     assert "## 问题" in markdown
     assert "| `bad \\| name` |" in markdown
     assert markdown.endswith("\n")
-
-
-def test_duplicate_credential_slots_with_default_auth_source_are_reported(
-    isolated_env: Path,
-) -> None:
-    """Empty auth_source resolves to the provider default API-key source."""
-    _write_settings(
-        isolated_env,
-        {
-            "active_profile": "one",
-            "profiles": {
-                "one": _profile(label="One", credential_slot="shared", auth_source=""),
-                "two": _profile(label="Two", credential_slot="shared", auth_source=""),
-            },
-        },
-    )
-
-    inventory = build_provider_inventory()
-
-    collisions = [
-        p for p in inventory["problems"] if p["kind"] == "credential_slot_collision"
-    ]
-    assert len(collisions) == 1
-    assert collisions[0]["target"] == "shared"
-    assert "one" in collisions[0]["detail"] and "two" in collisions[0]["detail"]

@@ -130,32 +130,3 @@ def test_store_validates_names_and_persists(isolated_config: Path) -> None:
         "output_style": "compact",
         "voice_mode": True,
     }
-
-
-def test_setters_do_not_persist_environment_overrides(
-    isolated_config: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Theme/style/voice writes preserve the file's own provider fields."""
-    _write(
-        isolated_config / "settings.json",
-        json.dumps({"theme": "default", "model": "file-model"}),
-    )
-    monkeypatch.setenv("ITERATE_MODEL", "env-model")
-    monkeypatch.setenv("ITERATE_BASE_URL", "https://env.example/v1")
-
-    assert set_theme("dark") == "dark"
-    assert set_output_style("compact") == "compact"
-    assert set_voice_enabled(True) is True
-
-    raw_text = (isolated_config / "settings.json").read_text(encoding="utf-8")
-    saved = json.loads(raw_text)
-    assert saved["theme"] == "dark"
-    assert saved["output_style"] == "compact"
-    assert saved["voice_mode"] is True
-    assert saved["model"] == "file-model"
-    assert "env-model" not in raw_text
-    assert "env.example" not in raw_text
-    # Environment overrides still apply at runtime after the save.
-    from iterate_harness.config.settings import load_settings
-
-    assert load_settings().model == "env-model"

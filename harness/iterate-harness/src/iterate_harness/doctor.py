@@ -889,54 +889,6 @@ def _teams_check() -> DoctorCheck:
     return _check("teams", "团队协作", OK, detail=detail)
 
 
-def _prompts_check(project_root: Path) -> DoctorCheck:
-    """Prompt & context readiness (the ``prompts`` workbench).
-
-    Surfaces what the model is (or is not) told: missing/empty/oversize
-    ITERATE.md, onboarding drift, truncated instruction/context/memory files,
-    a blank custom system prompt, coordinator mode suppressing skills/
-    delegation, and corrupt local rules. Read-only: never creates config,
-    data, memory or ``.iterate-harness`` directories.
-    """
-    try:
-        from iterate_harness.prompts.inventory import build_prompt_inventory
-
-        inventory = build_prompt_inventory(project_root)
-    except Exception as exc:  # noqa: BLE001 - doctor must never raise
-        return _check(
-            "prompts",
-            "提示词与上下文",
-            WARN,
-            detail=f"提示词清单加载失败：{type(exc).__name__}: {exc}",
-            remedy="运行 `ih prompts validate` 查看具体问题；修复后重跑 `ih doctor`",
-        )
-    summary = inventory.get("summary") or {}
-    issues = inventory.get("issues") or []
-    detail = (
-        f"{int(summary.get('section_count') or 0)} 个提示词段 · "
-        f"{int(summary.get('total_chars') or 0)} 字符 · "
-        f"{int(summary.get('template_count') or 0)} 个模板"
-    )
-    if summary.get("coordinator_mode"):
-        detail += " · 协调者模式"
-    if summary.get("fast_mode"):
-        detail += " · 快速模式"
-    if issues:
-        first = issues[0]
-        return _check(
-            "prompts",
-            "提示词与上下文",
-            WARN,
-            detail=(
-                f"{len(issues)} 个问题 — "
-                f"{first.get('kind')}: {first.get('detail', '')}".strip()
-            ),
-            remedy=f"{first.get('remedy', '运行 `ih prompts validate` 查看')} "
-            "（完整列表：`ih prompts validate`）",
-        )
-    return _check("prompts", "提示词与上下文", OK, detail=detail)
-
-
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
@@ -968,7 +920,6 @@ def run_doctor(
         _appearance_check(),
         _sessions_check(root),
         _teams_check(),
-        _prompts_check(root),
     ]
     # Failures and warnings first so a broken environment is visible at the
     # top of a long terminal report instead of after a wall of green lines.

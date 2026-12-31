@@ -176,14 +176,6 @@ def get_status(project_root: str = "") -> StatusResponse:
 def get_health(project_root: str = "") -> dict[str, object]:
     """Lightweight liveness probe (no heavy reads)."""
     root = Path(project_root) if project_root else (default_root() or Path.cwd())
-    if not root_is_allowed(root):
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                f"Project root is outside the roots this WebUI serves: {root}. "
-                f"Allowed: {', '.join(sorted(allowed_roots())) or '(none)'}"
-            ),
-        )
     return {
         "status": "ok",
         "project_root": str(root.resolve()) if root.is_dir() else str(root),

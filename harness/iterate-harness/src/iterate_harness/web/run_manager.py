@@ -446,72 +446,28 @@ class RunManager:
             message=self.last_message,
         )
 
-    async def astatus(self, selected_root: str | None = None) -> ChatRunStatus:
+    async def astatus(self) -> ChatRunStatus:
         """Status snapshot including the other front end's run lease.
-
-        ``selected_root`` is the project the caller is looking at (canonical
-        resolved path). When it differs from the project of a live in-process
-        run, the response still describes the live run but also carries the
-        selected project's own foreign lease in ``selected_driver``. When there
-        is no live in-process run, the snapshot describes the selected project
-        (idle + that project's lease) instead of the last run's project.
 
         The lease probe is a small file read, but it is disk I/O on a path
         polled by the dashboard, so it runs in a worker thread.
         """
-        async def _probe(root: str) -> RunDriver | None:
-            if not root:
-                return None
+        root = self.project_root
+        driver: RunDriver | None = None
+        if root:
             try:
                 lease = await asyncio.to_thread(foreign_driver, root)
             except Exception as exc:  # noqa: BLE001 - advisory only
                 log.warning("foreign driver probe failed: %s", exc)
-                return None
-            if lease is None:
-                return None
-            return RunDriver(
-                role=lease.role,
-                pid=lease.pid,
-                host=lease.host,
-                acquired_at=lease.acquired_at,
-            )
-
-        active_root = ""
-        if self.project_root:
-            try:
-                active_root = str(Path(self.project_root).resolve())
-            except (OSError, RuntimeError):
-                active_root = self.project_root
-        selected = ""
-        if selected_root:
-            try:
-                selected = str(Path(selected_root).resolve())
-            except (OSError, RuntimeError):
-                selected = selected_root
-        differs = bool(selected and selected != active_root)
-
-        if differs and not self._run_is_live():
-            return ChatRunStatus(
-                state="idle",
-                project_root=selected,
-                driver=await _probe(selected),
-                selected_root=selected,
-            )
-
-        driver = await _probe(active_root)
-        status = self.status(driver=driver)
-        if selected:
-            status.selected_root = selected
-            if differs:
-                status.selected_driver = await _probe(selected)
-        return status
-
-    def _run_is_live(self) -> bool:
-        """True while an in-process run exists or is still tearing down."""
-        task = self._task
-        if task is not None and not task.done():
-            return True
-        return self.state in ("starting", "running", "paused", "pausing", "stopping")
+                lease = None
+            if lease is not None:
+                driver = RunDriver(
+                    role=lease.role,
+                    pid=lease.pid,
+                    host=lease.host,
+                    acquired_at=lease.acquired_at,
+                )
+        return self.status(driver=driver)
 
     def history(self, project_root: str | None = None) -> list[dict[str, Any]]:
         """Return the persisted human-interaction transcript (oldest first).
@@ -521,15 +477,10 @@ class RunManager:
         (``_chat_dir`` is only populated by ``_reset(project_root)``). Without
         it the panel showed "no history" for every project until the first run
         of the process — exactly backwards from why the transcript is on disk.
-        An explicit ``project_root`` always wins over the cached chat dir, so
-        switching the sidebar project never returns the previous project's
-        transcript.
         """
-        path: Path | None
-        if project_root:
+        path = self._chat_path
+        if path is None and project_root:
             path = Path(project_root) / ".iterate" / "web-chat.jsonl"
-        else:
-            path = self._chat_path
         if path is None or not path.exists():
             return []
         entries: list[dict[str, Any]] = []

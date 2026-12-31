@@ -81,27 +81,14 @@ export const useWebUi = create<WebUiState>((set, get) => ({
   chatError: null,
   chatSending: false,
 
-  // Switching projects drops the previous project's transcript/status so the
-  // panel can never display project A's chat while the sidebar points at B.
-  setProjectRoot: (root) =>
-    set({
-      projectRoot: root,
-      chatMessages: [],
-      chatStatus: null,
-      chatError: null,
-      chatLoading: false,
-      chatSending: false,
-    }),
+  setProjectRoot: (root) => set({ projectRoot: root }),
 
   refreshStatus: async () => {
-    const root = get().projectRoot;
     set({ statusLoading: true });
     try {
-      const status = await api.status(root);
-      if (get().projectRoot !== root) return;
+      const status = await api.status(get().projectRoot);
       set({ status, statusLoading: false, lastError: null });
     } catch (error) {
-      if (get().projectRoot !== root) return;
       const message = error instanceof Error ? error.message : String(error);
       set({ statusLoading: false, lastError: message });
     }
@@ -148,29 +135,21 @@ export const useWebUi = create<WebUiState>((set, get) => ({
   replaceChatMessages: (chatMessages) => set({ chatMessages }),
 
   refreshChatStatus: async () => {
-    const root = get().projectRoot;
     set({ chatLoading: true });
     try {
-      const chatStatus = await api.chatStatus(root);
-      // A slower response for the previous project must not overwrite the
-      // status of the project the operator switched to.
-      if (get().projectRoot !== root) return;
+      const chatStatus = await api.chatStatus(get().projectRoot);
       set({ chatStatus, chatLoading: false, chatError: null });
     } catch (error) {
-      if (get().projectRoot !== root) return;
       const message = error instanceof Error ? error.message : String(error);
       set({ chatLoading: false, chatError: message });
     }
   },
 
   loadChatHistory: async () => {
-    const root = get().projectRoot;
     try {
-      const messages = await api.chatHistory(root);
-      if (get().projectRoot !== root) return;
-      set({ chatMessages: messages, chatError: null });
+      const messages = await api.chatHistory(get().projectRoot);
+      set({ chatMessages: messages });
     } catch (error) {
-      if (get().projectRoot !== root) return;
       const message = error instanceof Error ? error.message : String(error);
       set({ chatError: message });
     }
