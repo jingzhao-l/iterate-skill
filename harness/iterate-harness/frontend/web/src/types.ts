@@ -315,6 +315,11 @@ export interface ChatRunStatus {
    * lease. Without it the dashboard read "空闲 · 等待启动" for a project the
    * TUI was actively iterating, and invited a second writer. */
   driver?: RunDriver | null;
+  /** Canonical root of the project selected by the request (when supplied). */
+  selected_root?: string;
+  /** Foreign driver lease on the selected project when it differs from the
+   * active in-process run's project. */
+  selected_driver?: RunDriver | null;
   error: string | null;
   message: string;
 }

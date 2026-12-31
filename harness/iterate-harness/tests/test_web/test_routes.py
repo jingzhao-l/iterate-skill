@@ -131,6 +131,23 @@ class TestHealthAndStatus:
         response = client.get("/api/v1/health", params={"project_root": str(tmp_path / "nope")})
         assert response.status_code == 200
 
+    def test_health_rejects_root_outside_pinned_roots(self, tmp_path: Path):
+        """Liveness must not disclose/confirm arbitrary directories outside the
+        roots the console was launched for."""
+        project = tmp_path / "project"
+        other = tmp_path / "other"
+        project.mkdir()
+        other.mkdir()
+        pinned = TestClient(create_app(project_root=project))
+        try:
+            response = pinned.get("/api/v1/health", params={"project_root": str(other)})
+            assert response.status_code == 403
+            ok = pinned.get("/api/v1/health", params={"project_root": str(project)})
+            assert ok.status_code == 200
+        finally:
+            # Restore the module-level unpinned mode for later tests.
+            create_app()
+
     def test_status_empty_project(self, client: TestClient, tmp_path: Path):
         response = client.get("/api/v1/status", params={"project_root": str(tmp_path)})
         assert response.status_code == 200

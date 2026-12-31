@@ -24,6 +24,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from iterate_harness.audit import AUDIT_DIR, AUDIT_FILE
 
@@ -72,16 +73,26 @@ def is_loopback(host: str) -> bool:
     if not host:
         return False
     lowered = host.lower()
+    # Bracketed IPv6 with optional port: "[::1]" or "[::1]:8080".
+    if lowered.startswith("["):
+        end = lowered.find("]")
+        if end == -1:
+            return False
+        remainder = lowered[end + 1 :]
+        if remainder and not (
+            remainder.startswith(":") and remainder[1:].isdigit()
+        ):
+            return False
+        lowered = lowered[1:end]
+    elif lowered.count(":") == 1:
+        # hostname/IPv4 with optional port. IPv6 has multiple colons and is
+        # parsed as a whole below.
+        name, port = lowered.rsplit(":", 1)
+        if not port.isdigit():
+            return False
+        lowered = name
     if lowered in _LOOPBACK_HOSTNAMES:
         return True
-    # Strip IPv6 brackets: "[::1]" -> "::1".
-    if lowered.startswith("[") and lowered.endswith("]"):
-        lowered = lowered[1:-1]
-    # IPv4-with-port inputs ("127.0.0.1:8080") carry exactly one colon whose
-    # left side is a dotted quad; strip the port so the IP parses cleanly.
-    # IPv6 hosts contain multiple colons and must be parsed as a whole.
-    if lowered.count(":") == 1 and lowered.split(":")[0].replace(".", "").isdigit():
-        lowered = lowered.split(":")[0]
     try:
         address = ipaddress.ip_address(lowered)
     except ValueError:
@@ -99,15 +110,16 @@ def is_loopback_origin(origin: str | None) -> bool:
         return True
     if not isinstance(origin, str):
         return False
-    scheme, sep, rest = origin.partition("://")
-    if not sep:
+    try:
+        parsed = urlsplit(origin)
+        hostname = parsed.hostname
+    except ValueError:
         return False
-    if scheme not in ("http", "https"):
+    if parsed.scheme not in ("http", "https"):
         return False
-    # Strip any port before validating the host.
-    host_port = rest.split("/", 1)[0]
-    host = host_port.rsplit(":", 1)[0]
-    return is_loopback(host)
+    if not hostname:
+        return False
+    return is_loopback(hostname)
 
 
 def resolve_within(base: str | Path, candidate: str, *parts: str) -> Path:

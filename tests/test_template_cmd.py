@@ -18,10 +18,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from iterate_cli.cli import main as cli_main
 from iterate_cli.template_cmd import (
+    DEFAULT_TARGETS,
     TEMPLATE_REGISTRY,
     list_templates,
     read_template,
     resolve_template,
+    run_template,
 )
 
 
@@ -209,3 +211,387 @@ class TestCliTemplate:
         out = capsys.readouterr().out
         assert code == 0
         assert "ITERATE.template.md" in out
+
+    def test_list_shows_apply_targets(self, capsys) -> None:
+        capsys.readouterr()
+        code = _run("list")
+        out = capsys.readouterr().out
+        assert code == 0
+        assert "apply target: .github/workflows/iterate.yml" in out
+        assert "iterate template apply" in out
+
+    def test_list_json_includes_default_targets(self, capsys) -> None:
+        capsys.readouterr()
+        code = _run("list", "--json")
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 0
+        targets = {t["name"]: t["default_target"] for t in payload["templates"]}
+        assert targets["ci-workflow.yml"] == ".github/workflows/iterate.yml"
+        assert targets["ITERATE.template.md"] == (
+            ".iterate/templates/ITERATE.template.md"
+        )
+
+    def test_help_documents_apply(self, capsys) -> None:
+        import pytest
+
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as excinfo:
+            cli_main(["template", "--help"])
+        out = capsys.readouterr().out
+        assert excinfo.value.code == 0
+        assert "apply" in out
+        assert "--out" in out
+        assert "--force" in out
+        assert "--dry-run" in out
+
+    def test_json_flag_is_visible_in_help(self, capsys) -> None:
+        import pytest
+
+        capsys.readouterr()
+        with pytest.raises(SystemExit):
+            cli_main(["template", "--help"])
+        out = capsys.readouterr().out
+        assert "--json" in out
+
+
+class TestTemplateApply:
+    def test_ci_workflow_lands_at_github_actions_path(self, tmp_path, capsys) -> None:
+        capsys.readouterr()
+        code = cli_main(
+            ["template", "apply", "ci-workflow", "-p", str(tmp_path), "--no-banner"]
+        )
+        captured = capsys.readouterr()
+        target = tmp_path / ".github" / "workflows" / "iterate.yml"
+        assert code == 0
+        assert target.is_file()
+        expected = read_template("ci-workflow.yml")[1]
+        assert target.read_text(encoding="utf-8") == expected
+        assert "Applied ci-workflow.yml" in captured.out
+        # Long paths may be wrapped across lines in a narrow (non-TTY) console.
+        flat = "".join(captured.out.split("\n"))
+        assert ".github" in flat and "workflows" in flat and "iterate.yml" in flat
+
+    def test_alias_resolves_to_the_same_template(self, tmp_path, capsys) -> None:
+        capsys.readouterr()
+        code = cli_main(
+            ["template", "apply", "ci", "-p", str(tmp_path), "--no-banner"]
+        )
+        assert code == 0
+        target = tmp_path / ".github" / "workflows" / "iterate.yml"
+        assert target.read_text(encoding="utf-8") == read_template("ci-workflow.yml")[1]
+
+    def test_reference_templates_default_to_dot_iterate_templates(
+        self, tmp_path, capsys
+    ) -> None:
+        capsys.readouterr()
+        code = cli_main(
+            ["template", "apply", "decisions", "-p", str(tmp_path), "--no-banner"]
+        )
+        assert code == 0
+        target = tmp_path / ".iterate" / "templates" / "iterate-decisions.template.md"
+        assert target.is_file()
+        assert target.read_text(encoding="utf-8") == read_template(
+            "iterate-decisions.template.md"
+        )[1]
+
+    def test_reapply_identical_content_is_a_noop(self, tmp_path, capsys) -> None:
+        cli_main(["template", "apply", "ci-workflow", "-p", str(tmp_path), "--no-banner"])
+        target = tmp_path / ".github" / "workflows" / "iterate.yml"
+        mtime_before = target.stat().st_mtime_ns
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "ci-workflow",
+                "-p",
+                str(tmp_path),
+                "--json",
+                "--no-banner",
+            ]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 0
+        assert payload["ok"] is True
+        assert payload["status"] == "unchanged"
+        assert payload["template"] == "ci-workflow.yml"
+        assert payload["path"] == str(target.resolve())
+        assert target.stat().st_mtime_ns == mtime_before
+
+    def test_existing_different_file_is_refused_without_force(
+        self, tmp_path, capsys
+    ) -> None:
+        target = tmp_path / ".github" / "workflows" / "iterate.yml"
+        target.parent.mkdir(parents=True)
+        target.write_text("my custom workflow\n", encoding="utf-8")
+        capsys.readouterr()
+        code = cli_main(
+            ["template", "apply", "ci-workflow", "-p", str(tmp_path), "--no-banner"]
+        )
+        captured = capsys.readouterr()
+        assert code == 1
+        assert "refusing to overwrite" in captured.err
+        assert "--force" in captured.out
+        assert target.read_text(encoding="utf-8") == "my custom workflow\n"
+
+    def test_refusal_json_is_one_document(self, tmp_path, capsys) -> None:
+        target = tmp_path / ".github" / "workflows" / "iterate.yml"
+        target.parent.mkdir(parents=True)
+        target.write_text("keep me\n", encoding="utf-8")
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "ci-workflow",
+                "-p",
+                str(tmp_path),
+                "--json",
+                "--no-banner",
+            ]
+        )
+        out = capsys.readouterr().out
+        assert code == 1
+        payload = json.loads(out)
+        assert payload["ok"] is False
+        assert payload["path"] == str(target.resolve())
+        assert "--force" in payload["hint"]
+        assert target.read_text(encoding="utf-8") == "keep me\n"
+
+    def test_force_overwrites_existing_file(self, tmp_path, capsys) -> None:
+        target = tmp_path / ".github" / "workflows" / "iterate.yml"
+        target.parent.mkdir(parents=True)
+        target.write_text("old\n", encoding="utf-8")
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "ci-workflow",
+                "-p",
+                str(tmp_path),
+                "--force",
+                "--json",
+                "--no-banner",
+            ]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 0
+        assert payload["status"] == "overwritten"
+        assert target.read_text(encoding="utf-8") == read_template("ci-workflow.yml")[1]
+
+    def test_dry_run_writes_nothing_and_creates_no_dirs(self, tmp_path, capsys) -> None:
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "ci-workflow",
+                "-p",
+                str(tmp_path),
+                "--dry-run",
+                "--json",
+                "--no-banner",
+            ]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 0
+        assert payload["status"] == "would_write"
+        assert payload["dry_run"] is True
+        assert not (tmp_path / ".github").exists()
+
+    def test_dry_run_on_conflict_still_reports_refusal(
+        self, tmp_path, capsys
+    ) -> None:
+        target = tmp_path / ".github" / "workflows" / "iterate.yml"
+        target.parent.mkdir(parents=True)
+        target.write_text("old\n", encoding="utf-8")
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "ci-workflow",
+                "-p",
+                str(tmp_path),
+                "--dry-run",
+                "--no-banner",
+            ]
+        )
+        assert code == 1
+        assert target.read_text(encoding="utf-8") == "old\n"
+
+    def test_dry_run_with_force_previews_overwrite(self, tmp_path, capsys) -> None:
+        target = tmp_path / ".github" / "workflows" / "iterate.yml"
+        target.parent.mkdir(parents=True)
+        target.write_text("old\n", encoding="utf-8")
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "ci-workflow",
+                "-p",
+                str(tmp_path),
+                "--dry-run",
+                "--force",
+                "--json",
+                "--no-banner",
+            ]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 0
+        assert payload["status"] == "would_overwrite"
+        assert target.read_text(encoding="utf-8") == "old\n"
+
+    def test_out_relative_to_project_root(self, tmp_path, capsys) -> None:
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "playbook",
+                "-p",
+                str(tmp_path),
+                "--out",
+                "docs/iterate-playbook.md",
+                "--no-banner",
+            ]
+        )
+        assert code == 0
+        target = tmp_path / "docs" / "iterate-playbook.md"
+        assert target.is_file()
+        assert target.read_text(encoding="utf-8") == read_template("playbook")[1]
+
+    def test_out_absolute_path(self, tmp_path, capsys) -> None:
+        absolute = tmp_path / "elsewhere" / "ci.yml"
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "ci",
+                "-p",
+                str(tmp_path / "project"),
+                "--out",
+                str(absolute),
+                "--no-banner",
+            ]
+        )
+        # The project directory must exist, but the absolute --out may be
+        # anywhere (parent directories are created).
+        assert code == 1
+        (tmp_path / "project").mkdir()
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "ci",
+                "-p",
+                str(tmp_path / "project"),
+                "--out",
+                str(absolute),
+                "--no-banner",
+            ]
+        )
+        assert code == 0
+        assert absolute.is_file()
+
+    def test_out_dash_is_usage_error(self, tmp_path, capsys) -> None:
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "ci",
+                "-p",
+                str(tmp_path),
+                "--out",
+                "-",
+                "--json",
+                "--no-banner",
+            ]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 2
+        assert payload["ok"] is False
+        assert "template show" in payload["hint"]
+
+    def test_destination_is_a_directory_is_an_error(self, tmp_path, capsys) -> None:
+        target = tmp_path / ".github" / "workflows" / "iterate.yml"
+        target.mkdir(parents=True)
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "ci-workflow",
+                "-p",
+                str(tmp_path),
+                "--json",
+                "--no-banner",
+            ]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 1
+        assert payload["ok"] is False
+        assert "is a directory" in payload["error"]
+
+    def test_apply_unknown_template_is_usage_error(self, tmp_path, capsys) -> None:
+        capsys.readouterr()
+        code = cli_main(
+            ["template", "apply", "nope", "-p", str(tmp_path), "--json", "--no-banner"]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 2
+        assert payload["ok"] is False
+        assert "unknown template" in payload["error"]
+        assert "template list" in payload["hint"]
+
+    def test_apply_requires_a_name(self, tmp_path, capsys) -> None:
+        capsys.readouterr()
+        code = cli_main(
+            ["template", "apply", "-p", str(tmp_path), "--json", "--no-banner"]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 2
+        assert "requires a template name" in payload["error"]
+
+    def test_apply_missing_project_directory_errors(self, tmp_path, capsys) -> None:
+        capsys.readouterr()
+        code = cli_main(
+            [
+                "template",
+                "apply",
+                "ci",
+                "-p",
+                str(tmp_path / "missing"),
+                "--json",
+                "--no-banner",
+            ]
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 1
+        assert "project directory not found" in payload["error"]
+
+    def test_apply_missing_template_file_is_install_error(
+        self, tmp_path, monkeypatch, capsys
+    ) -> None:
+        from iterate_cli import template_cmd
+
+        monkeypatch.setattr(template_cmd, "_TEMPLATE_DIRS", (tmp_path / "empty",))
+        capsys.readouterr()
+        code = run_template(
+            "apply",
+            "ci",
+            json_output=True,
+            project_root=tmp_path,
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert code == 1
+        assert payload["ok"] is False
+        assert "Reinstall" in payload["hint"]
+
+    def test_default_targets_cover_every_registered_template(self) -> None:
+        assert set(DEFAULT_TARGETS) == set(TEMPLATE_REGISTRY)

@@ -832,19 +832,24 @@ export const api = {
 
   chatSend: (
     content: string,
+    projectRoot?: string,
   ): Promise<{ answered: boolean; waitingFor?: string; nudged?: boolean }> =>
     request<{ answered: boolean; waitingFor?: string; nudged?: boolean }>(
-      `/chat/message`,
+      `/chat/message${buildQuery(projectRoot)}`,
       { method: "POST", body: JSON.stringify({ content }) },
     ),
 
   chatControl: (
     action: "pause" | "resume" | "stop",
+    projectRoot?: string,
   ): Promise<{ ok: boolean; message: string }> =>
-    request<{ ok: boolean; message: string }>(`/chat/control`, {
-      method: "POST",
-      body: JSON.stringify({ action }),
-    }),
+    request<{ ok: boolean; message: string }>(
+      `/chat/control${buildQuery(projectRoot)}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ action }),
+      },
+    ),
 
   // Safety hatch: cancel a live run and return to idle. Mutating, so it always
   // carries the secondary-confirm flag (and is audited server-side).

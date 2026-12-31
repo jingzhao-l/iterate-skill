@@ -19,8 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .memdir import load_memory_prompt
-from .paths import get_memory_entrypoint
+from .paths import project_memory_dir
 from .search import find_relevant_memories
+from iterate_harness.utils.fs import is_regular_file
 
 #: Per-file cap used by the runtime prompt. Kept here (not in ``settings``) so
 #: the preview and the prompt share one constant.
@@ -89,6 +90,8 @@ class MemoryInjection:
 
 
 def _read_text(path: Path) -> str:
+    if not is_regular_file(path):
+        return ""
     try:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -111,7 +114,7 @@ def build_memory_injection(
     Unreadable files are skipped rather than raising: a broken memory file must
     never take down prompt assembly.
     """
-    entrypoint_path = get_memory_entrypoint(cwd)
+    entrypoint_path = project_memory_dir(cwd) / "MEMORY.md"
     entrypoint_text = _read_text(entrypoint_path) if entrypoint_path.exists() else ""
     entrypoint_lines_total = len(entrypoint_text.splitlines()) if entrypoint_text else 0
     entrypoint_lines_included = min(entrypoint_lines_total, max_entrypoint_lines)
