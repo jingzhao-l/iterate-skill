@@ -19,6 +19,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from iterate_cli.fingerprint import capture_fingerprints
@@ -93,6 +95,42 @@ class TestBasicUpdatePreservesTunedValues:
         }
         # A scan suggestion the user never enabled must not be resurrected.
         assert "performance" not in result.dimension_sets
+
+    def test_non_canonical_dimensions_are_dropped_from_preserved_data(
+        self, tmp_path: Path
+    ) -> None:
+        """Hand-edited unknown dimension names must not be loaded verbatim.
+
+        Regression: the preserved dimensions list kept any string (and even
+        stringified numbers), so a returning user keeping personalization with
+        a basic-config rebuild re-persisted a schema-invalid config.
+        """
+        from iterate_cli.dimension_sets import CANONICAL_DIMENSIONS
+        from iterate_cli.wizard import _load_existing_onboarding_data
+
+        project = tmp_path / "proj"
+        project.mkdir()
+        _seed_tuned_project(project)
+        config_path = project / "iterate.config.yaml"
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        raw["dimensions"] = ["security", "made-up-dim", 1, "security", "correctness"]
+        config_path.write_text(
+            yaml.safe_dump(raw, sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+
+        loaded = _load_existing_onboarding_data(project)
+        assert loaded is not None
+        assert loaded.dimensions == ["security", "correctness"]
+
+        raw["dimensions"] = ["bogus", 2, None]
+        config_path.write_text(
+            yaml.safe_dump(raw, sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+        loaded = _load_existing_onboarding_data(project)
+        assert loaded is not None
+        assert loaded.dimensions == list(CANONICAL_DIMENSIONS)
 
     def test_validation_commands_survive_enter(self, tmp_path: Path) -> None:
         project = tmp_path / "proj"

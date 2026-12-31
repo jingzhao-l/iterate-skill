@@ -1011,5 +1011,69 @@ class TestPortableIsDiscoverable:
         assert "import" in (json_help or "")
 
 
+# ---------------------------------------------------------------------------
+# Circular YAML aliases must fail cleanly, never recurse forever
+# ---------------------------------------------------------------------------
+
+
+class TestCircularConfigSafety:
+    def _circular(self) -> dict:
+        node: dict = {}
+        node["self"] = node
+        return node
+
+    def test_build_bundle_rejects_circular_config(self, tmp_path: Path) -> None:
+        _write_project(tmp_path, config=None, md=ITERATE_MD)
+        (tmp_path / "iterate.config.yaml").write_text(
+            "goal: &goal\n  self: *goal\n", encoding="utf-8"
+        )
+        with pytest.raises(BundleError, match="circular"):
+            build_bundle(tmp_path)
+
+    def test_validate_bundle_reports_circular_config(self) -> None:
+        payload = {
+            "format": BUNDLE_FORMAT,
+            "bundle_version": BUNDLE_VERSION,
+            "skill_version": "3.27.0",
+            "exported_at": "2026-12-31T00:00:00Z",
+            "project": "demo",
+            "config": self._circular(),
+            "iterate_md": ITERATE_MD,
+        }
+        result = validate_bundle(payload)
+        assert not result.ok
+        assert any("circular" in error for error in result.errors)
+
+    def test_flatten_leaves_rejects_circular_mapping(self) -> None:
+        with pytest.raises(BundleError, match="circular"):
+            flatten_leaves(self._circular())
+
+    def test_strip_fingerprints_rejects_circular_mapping(self) -> None:
+        with pytest.raises(BundleError, match="circular"):
+            strip_fingerprints(self._circular())
+
+    def test_load_current_config_returns_empty_dict_for_circular_file(
+        self, tmp_path: Path
+    ) -> None:
+        from iterate_cli.portable import _load_current_config
+
+        _write_project(tmp_path, config=None, md=None)
+        (tmp_path / "iterate.config.yaml").write_text(
+            "goal: &goal\n  self: *goal\n", encoding="utf-8"
+        )
+        assert _load_current_config(tmp_path) == {}
+
+    def test_diff_against_project_survives_circular_current_config(
+        self, tmp_path: Path
+    ) -> None:
+        _write_project(tmp_path, config=None, md=None)
+        (tmp_path / "iterate.config.yaml").write_text(
+            "goal: &goal\n  self: *goal\n", encoding="utf-8"
+        )
+        incoming = {"goal": "Improve quality", "max_rounds": 5}
+        diff = diff_against_project(tmp_path, incoming)
+        assert isinstance(diff, dict)
+
+
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))

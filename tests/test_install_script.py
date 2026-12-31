@@ -1342,6 +1342,57 @@ class TestSetConfigValues:
         assert list(target.glob(".iterate.config.yaml.*.tmp")) == []
 
 
+    def test_save_failure_returns_clean_error_and_keeps_original(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ):
+        source = _make_fake_source(tmp_path, monkeypatch)
+        target = tmp_path / "proj"
+        target.mkdir()
+        path = target / "iterate.config.yaml"
+        path.write_text("goal: old\n", encoding="utf-8")
+
+        def boom(*_args, **_kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(install, "save_config", boom)
+        capsys.readouterr()
+        assert install.set_config_values(target, source, [["goal=New"]]) == 1
+        captured = capsys.readouterr()
+        combined = captured.out + captured.err
+        assert "Cannot write" in combined
+        assert "disk full" in combined
+        assert path.read_text(encoding="utf-8") == "goal: old\n"
+
+    def test_rollback_failure_is_reported_without_traceback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ):
+        source = _make_fake_source(tmp_path, monkeypatch)
+        target = tmp_path / "proj"
+        target.mkdir()
+        path = target / "iterate.config.yaml"
+        path.write_text("goal: keep me\n", encoding="utf-8")
+        monkeypatch.setattr(
+            install, "_validate_project_config", lambda _t, _s: ["intentional failure"]
+        )
+        real_write = install._atomic_write_text
+        calls: list[int] = []
+
+        def flaky_write(p: Path, content: str) -> None:
+            calls.append(1)
+            if len(calls) >= 2:
+                raise OSError("read-only filesystem")
+            real_write(p, content)
+
+        monkeypatch.setattr(install, "_atomic_write_text", flaky_write)
+        capsys.readouterr()
+        assert install.set_config_values(target, source, [["goal=New"]]) == 1
+        captured = capsys.readouterr()
+        combined = captured.out + captured.err
+        assert "Could not restore" in combined
+        assert "read-only filesystem" in combined
+        assert "Validation failed" in combined
+
+
 class TestConfigCommandDispatch:
     def test_no_action_warns(self, tmp_path: Path):
         assert install.config_command(tmp_path, tmp_path, False, False, False) == 1
@@ -2748,6 +2799,35 @@ class _SimTerminal:
             for row in self.grid
             if "".join(row).strip()
         )
+
+
+    def test_save_failure_returns_clean_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ):
+        source = _make_fake_source(tmp_path, monkeypatch)
+        target = tmp_path / "proj"
+        target.mkdir()
+
+        def boom(*_args, **_kwargs):
+            raise ValueError("Cannot serialise config: boom")
+
+        monkeypatch.setattr(install, "save_config", boom)
+        seq = _SeqInput([
+            "Improve quality",  # goal
+            "7",                # max_rounds
+            "1",                # language -> zh
+            "1,2",              # dimensions
+            "2",                # scope -> changed-only
+            "20",               # max_lines
+            "n",                # push_per_round False
+        ])
+        capsys.readouterr()
+        assert install.interactive_config(target, source, input_func=seq) == 1
+        captured = capsys.readouterr()
+        combined = captured.out + captured.err
+        assert "Cannot write" in combined
+        assert "Cannot serialise config: boom" in combined
+        assert not (target / "iterate.config.yaml").exists()
 
 
 class TestArrowMenuRedrawOnTerminal:

@@ -715,6 +715,24 @@ class TestDoctorConfigSchema:
         ]
         assert schema_warns and any("non-empty" in f.detail for f in schema_warns)
 
+    def test_broken_schema_is_unavailable_not_a_crash(self, monkeypatch) -> None:
+        """Lazily-raised jsonschema errors (unknown type / bad $ref) must be
+        swallowed as "schema unavailable" instead of crashing the doctor run."""
+        import iterate_cli.doctor as doctor_module
+
+        broken_schemas = [
+            {"type": "not-a-real-jsonschema-type"},
+            {
+                "type": "object",
+                "properties": {"x": {"$ref": "#/$defs/does-not-exist"}},
+            },
+        ]
+        for schema in broken_schemas:
+            monkeypatch.setattr(
+                doctor_module, "_load_config_schema", lambda s=schema: s
+            )
+            assert doctor_module._schema_violations({"x": 1}) is None
+
 
 # ---------------------------------------------------------------------------
 # validation.whitelist — command whitelist compliance
@@ -1630,6 +1648,22 @@ class TestCheckIterateMdMarkers:
         _check_iterate_md_markers(report, tmp_path)
         assert report.has_warnings()
         assert any("UTF-8" in f.message for f in report.findings)
+
+    def test_missing_file_is_reported_as_missing_not_utf8(
+        self, tmp_path: Path
+    ) -> None:
+        """A missing ITERATE.md is not an "exists but unreadable" file."""
+        from iterate_cli.doctor import _check_iterate_md_markers
+
+        report = DoctorReport("/fake")
+        _check_iterate_md_markers(report, tmp_path)
+        finding = next(
+            f for f in report.findings if f.check == "iterate.md.markers"
+        )
+        assert finding.severity == "warn"
+        assert "missing" in finding.message.lower()
+        assert "UTF-8" not in finding.message
+        assert "iterate onboard" in finding.detail
 
 
 # ---------------------------------------------------------------------------

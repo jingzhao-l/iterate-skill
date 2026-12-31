@@ -518,3 +518,68 @@ class TestArchiveScratchFileStaysOutOfPackage:
         with pytest.raises(RuntimeError):
             publish_qoder._git_archive_extract(str(dst), [])
         assert list(dst.iterdir()) == []
+
+
+class TestVersionAndZipNameSafety:
+    def test_safe_versions_accepted(self) -> None:
+        for version in ("3.27.0", "v1.2.3", "local", "3.27.0-rc.1+build.5"):
+            assert publish_qoder._validate_version_name(version) == version
+
+    @pytest.mark.parametrize(
+        "bad",
+        ["", "   ", "..", "../escape", "1/2", "1\\2", "a b", ".hidden", "v..1"],
+    )
+    def test_unsafe_versions_rejected(self, bad: str) -> None:
+        with pytest.raises(ValueError, match="invalid version"):
+            publish_qoder._validate_version_name(bad)
+
+    def test_build_package_rejects_path_traversal_version(
+        self, tmp_path: Path
+    ) -> None:
+        source = _minimal_source(tmp_path)
+        out = tmp_path / "x.zip"
+        with pytest.raises(ValueError, match="invalid version"):
+            publish_qoder.build_package(
+                "../escape", source=str(source), out=str(out)
+            )
+        assert not out.exists()
+
+    def test_cli_build_bad_version_returns_1(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        source = _minimal_source(tmp_path)
+        out = tmp_path / "x.zip"
+        code = publish_qoder.main(
+            ["build", "--version", "../bad", "--source", str(source), "--out", str(out)]
+        )
+        captured = capsys.readouterr()
+        assert code == 1
+        assert "invalid version" in captured.err
+        assert not out.exists()
+
+    def test_zip_arcname_forces_forward_slashes(self) -> None:
+        assert (
+            publish_qoder._zip_arcname("iterate", "config\\a.yml")
+            == "iterate/config/a.yml"
+        )
+        assert (
+            publish_qoder._zip_arcname("iterate", "config/a.yml")
+            == "iterate/config/a.yml"
+        )
+
+    def test_zip_dir_members_use_forward_slashes_and_validate(
+        self, tmp_path: Path
+    ) -> None:
+        tree = tmp_path / "iterate"
+        (tree / "config").mkdir(parents=True)
+        (tree / "SKILL.md").write_text("# iterate\n", encoding="utf-8")
+        (tree / "config" / "a.yml").write_text("goal: x\n", encoding="utf-8")
+        zip_path = tmp_path / "pkg.zip"
+        publish_qoder._zip_dir(str(tree), str(zip_path))
+        with zipfile.ZipFile(zip_path) as archive:
+            names = archive.namelist()
+        assert "iterate/SKILL.md" in names
+        assert "iterate/config/a.yml" in names
+        assert all("\\" not in name for name in names)
+        errors, _warnings, _size = publish_qoder.validate_zip(str(zip_path))
+        assert errors == []

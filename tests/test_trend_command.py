@@ -150,6 +150,39 @@ class TestRecord:
         run_trend(tmp_path, "record", json_output=True)
         assert (tmp_path / TREND_DIR / TREND_FILENAME).is_file()
 
+    def test_record_reports_actual_stored_count_when_history_is_trimmed(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """The reported count must match what is actually stored.
+
+        Regression: `count` / "snapshot #N" used len(entries)+1, so once
+        history hit MAX_ENTRIES every new record claimed an ever-growing
+        snapshot number while the file stayed capped.
+        """
+        import iterate_cli.trend as trend_module
+
+        monkeypatch.setattr(trend_module, "MAX_ENTRIES", 2)
+
+        code, out, _err = _run(tmp_path, "record", "--json")
+        assert code == 0
+        assert json.loads(out)["count"] == 1
+
+        code, out, _err = _run(tmp_path, "record", "--force", "--json")
+        assert code == 0
+        assert json.loads(out)["count"] == 2
+
+        code, out, _err = _run(tmp_path, "record", "--force", "--json")
+        assert code == 0
+        payload = json.loads(out)
+        assert payload["count"] == 2
+        entries, _ = load_entries(tmp_path)
+        assert len(entries) == 2
+
+        code, out, _err = _run(tmp_path, "record", "--force")
+        assert code == 0
+        assert "snapshot #2" in out
+        assert "snapshot #3" not in out
+
 
 class TestList:
     def test_empty_history_is_an_advisory_success(self, tmp_path: Path) -> None:

@@ -2198,12 +2198,14 @@ class TestLoadExistingOnboardingDataNormalizesBooleans:
         config_path = fake_project / "iterate.config.yaml"
         config_path.write_text(
             "goal: test\ndimensions:\n  - correctness\n  - '  correctness  '\n"
-            "  - 42\n  - ''\n  - security\n",
+            "  - 42\n  - made-up-dimension\n  - ''\n  - security\n",
             encoding="utf-8",
         )
         result = _load_existing_onboarding_data(fake_project)
         assert result is not None
-        assert result.dimensions == ["correctness", "42", "security"]
+        # Non-canonical entries (numbers, unknown names) are dropped: doctor
+        # and the schema reject them, so the wizard must not re-persist them.
+        assert result.dimensions == ["correctness", "security"]
 
     def test_dimensions_all_empty_fall_back_to_canonical(
         self, fake_project: Path
@@ -5165,17 +5167,22 @@ class TestLoadOnboardingConfigNonDict:
         captured = capsys.readouterr()
         assert "not a YAML mapping" in captured.err
 
-    def test_empty_file_returns_none(self, fake_project: Path) -> None:
-        """An empty config file returns None (not a crash)."""
+    def test_empty_file_returns_empty_dict(self, fake_project: Path) -> None:
+        """An empty/comment-only config file returns {} (not None, not a crash).
+
+        Matches ``load_config_strict`` / ``config set`` / ``doctor --fix``:
+        only a missing, unreadable, non-mapping or corrupt file is ``None``.
+        """
         data = _build_onboarding_data(fake_project)
         write_onboarding_outputs(data, fake_project)
 
         config_path = fake_project / "iterate.config.yaml"
-        config_path.write_text("", encoding="utf-8")
+        config_path.write_text("# only a comment\n", encoding="utf-8")
 
-        result = load_onboarding_config(fake_project)
-        # Empty file → yaml.safe_load returns None → callers use ``or {}``.
-        assert result is None
+        assert load_onboarding_config(fake_project) == {}
+
+        config_path.write_text("", encoding="utf-8")
+        assert load_onboarding_config(fake_project) == {}
 
     def test_incremental_refresh_refuses_corrupt_config(
         self, fake_project: Path, capsys
@@ -6269,6 +6276,42 @@ class TestPersonalizeClear:
         iterate_md = (fake_project / "ITERATE.md").read_text(encoding="utf-8")
         assert "legacy/**" not in iterate_md
         assert "Use snake_case" not in iterate_md
+
+    def test_clear_rolls_back_config_on_keyboard_interrupt(
+        self, fake_project: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Ctrl-C between the two writes must restore the config.
+
+        Regression: clear_personalization only caught OSError, so a
+        KeyboardInterrupt while writing ITERATE.md left the config cleared
+        while the markdown still carried the user's personalization.
+        """
+        from iterate_cli import generator
+        from iterate_cli.personalize import clear_personalization, save_personalization
+
+        data = _build_onboarding_data(fake_project)
+        write_onboarding_outputs(data, fake_project)
+        save_personalization(
+            fake_project, PersonalizationData(protected_paths=["legacy/**"])
+        )
+        config_path = fake_project / "iterate.config.yaml"
+        before = config_path.read_text(encoding="utf-8")
+
+        real_atomic = generator.atomic_write
+        calls: list[Path] = []
+
+        def flaky_atomic(path: Path, content: str, encoding: str = "utf-8") -> None:
+            calls.append(Path(path))
+            if len(calls) == 2:
+                raise KeyboardInterrupt()
+            real_atomic(path, content, encoding=encoding)
+
+        monkeypatch.setattr(generator, "atomic_write", flaky_atomic)
+        with pytest.raises(KeyboardInterrupt):
+            clear_personalization(fake_project)
+
+        assert len(calls) == 3, calls
+        assert config_path.read_text(encoding="utf-8") == before
 
     def test_clear_takes_a_timestamped_backup(self, fake_project: Path) -> None:
         """clear must snapshot both files before mutating (like save), so a

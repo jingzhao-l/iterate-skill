@@ -216,19 +216,47 @@ class TestCommandTypoSuggestions:
 
         assert "{" not in capsys.readouterr().out
 
-    def test_out_followed_by_json_is_a_usage_error_and_json_request(
-        self, capsys
+    def test_out_followed_by_json_is_a_usage_error_not_a_json_request(
+        self, capsys, monkeypatch, tmp_path
     ) -> None:
-        """``report --out --json`` is invalid (argparse refuses a flag as a
-        value), but the caller did type ``--json``, so the failure still has
-        to be the one documented JSON document.
+        """A token equal to ``--json`` as the value of ``--out`` is not a flag.
+
+        ``iterate report --out --json`` names an output file literally called
+        ``--json``; the usage error that results (argparse refuses a flag-like
+        value) must not be rewritten into a JSON document the caller never
+        asked for.
         """
+        monkeypatch.chdir(tmp_path)
         capsys.readouterr()
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit) as excinfo:
             cli_main(["report", "--out", "--json"])
 
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["error"] == "invalid usage"
+        captured = capsys.readouterr()
+        assert excinfo.value.code == 2
+        assert captured.out == ""
+        assert "expected one argument" in captured.err
+
+    def test_project_value_named_like_json_is_not_a_json_request(
+        self, capsys, tmp_path
+    ) -> None:
+        """``-p --json`` binds the literal directory name, not the flag."""
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as excinfo:
+            cli_main(["status", "-p", "--json", "--bogus-flag"])
+
+        captured = capsys.readouterr()
+        assert excinfo.value.code == 2
+        assert captured.out == ""
+
+    def test_json_requested_helper_skips_option_values(self) -> None:
+        parser = cli._build_parser()
+        assert cli._json_requested(["report", "--out", "--json"], parser) is False
+        assert cli._json_requested(["status", "-p", "--json"], parser) is False
+        assert cli._json_requested(["status", "--", "--json"], parser) is False
+        assert cli._json_requested(["report", "--out=--json"], parser) is False
+        assert cli._json_requested(["report", "--out", "--json", "--json"], parser) is True
+        assert cli._json_requested(["status", "--j"], parser) is True
+        assert cli._json_requested(["status", "--json=1"], parser) is True
 
     def test_json_flag_before_a_value_option_is_still_detected(
         self, capsys
