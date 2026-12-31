@@ -11,7 +11,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-router-dom": "7.18.7",
