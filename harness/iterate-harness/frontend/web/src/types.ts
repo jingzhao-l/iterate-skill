@@ -315,6 +315,11 @@ export interface ChatRunStatus {
    * lease. Without it the dashboard read "空闲 · 等待启动" for a project the
    * TUI was actively iterating, and invited a second writer. */
   driver?: RunDriver | null;
+  /** Canonical root of the project selected by the request (when supplied). */
+  selected_root?: string;
+  /** Foreign driver lease on the selected project when it differs from the
+   * active in-process run's project. */
+  selected_driver?: RunDriver | null;
   error: string | null;
   message: string;
 }
@@ -1997,5 +2002,81 @@ export interface TeamDetailView {
   teams_root: string;
   team: TeamRow;
   problems: TeamProblem[];
+  commands: Record<string, string>;
+}
+
+// Prompt & context workbench (design §17.3 P28). Mirrors
+// `iterate_harness.prompts.inventory` and `GET /api/v1/prompts*`.
+export interface PromptSectionView {
+  index: number;
+  name: string;
+  kind: string;
+  title: string;
+  source: string;
+  chars: number;
+  lines: number;
+  preview: string;
+  truncated: boolean;
+}
+
+export interface PromptSectionDetail extends PromptSectionView {
+  text: string;
+  meta: Record<string, unknown>;
+}
+
+export interface PromptTemplateView {
+  name: string;
+  description: string;
+  default: boolean;
+  dry_run_suffix: string;
+  normal_suffix: string;
+}
+
+export interface PromptIssueView {
+  section: string;
+  kind: string;
+  target: string;
+  severity: string;
+  detail: string;
+  remedy: string;
+}
+
+export interface PromptsSummary {
+  section_count: number;
+  total_chars: number;
+  truncated_section_count: number;
+  template_count: number;
+  issue_count: number;
+  error_count: number;
+  warning_count: number;
+  info_count: number;
+  severity: string;
+  coordinator_mode: boolean;
+  fast_mode: boolean;
+  memory_enabled: boolean;
+  custom_system_prompt: boolean;
+}
+
+export interface PromptsView {
+  project_root: string;
+  generated_at: string;
+  latest_user_prompt: string;
+  sections: PromptSectionView[];
+  templates: PromptTemplateView[];
+  issues: PromptIssueView[];
+  summary: PromptsSummary;
+  commands: Record<string, string>;
+}
+
+export interface PromptDetailView {
+  generated_at: string;
+  project_root: string;
+  kind: string;
+  name: string;
+  present: boolean;
+  note: string;
+  section: PromptSectionDetail | null;
+  template: PromptTemplateView | null;
+  issues: PromptIssueView[];
   commands: Record<string, string>;
 }

@@ -2431,3 +2431,24 @@ button.chip:hover {
     flex: 1 1 100%;
   }
 }
+
+/* Prompt & context workbench (design §17.3 P28). Section full text and
+   kickoff suffixes reuse the panel surface with wrapping so long prompt lines
+   stay readable, and the header prompt input aligns with the action buttons. */
+.prompt-actions { align-items: center; flex-wrap: wrap; gap: 8px; }
+.prompt-actions input { min-width: 260px; flex: 0 1 320px; }
+.prompt-text,
+.prompt-suffix {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin: 8px 0 0;
+  max-height: 480px;
+  overflow: auto;
+}
+.prompt-suffix { max-height: 220px; }
+.prompt-source { word-break: break-all; }
+.prompt-absent { font-style: italic; }

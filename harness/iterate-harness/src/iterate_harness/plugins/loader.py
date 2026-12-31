@@ -14,7 +14,7 @@ from pathlib import Path
 from pydantic import ValidationError
 from typing import Any, Iterable
 
-from iterate_harness.config.paths import get_config_dir
+from iterate_harness.config.paths import resolve_config_dir
 from iterate_harness.config.settings import Settings
 from iterate_harness.coordinator.agent_definitions import (
     AGENT_COLORS,
@@ -47,7 +47,7 @@ def resolve_user_plugins_dir() -> Path:
     Discovery is read-only now; only an explicit install (see
     :mod:`iterate_harness.plugins.installer`) creates the directory.
     """
-    return get_config_dir() / "plugins"
+    return resolve_config_dir() / "plugins"
 
 
 def get_user_plugins_dir() -> Path:
@@ -178,8 +178,18 @@ def load_plugins(settings: Settings, cwd: str | Path, extra_roots: Iterable[str 
     return plugins
 
 
-def load_plugin(path: Path, enabled_plugins: dict[str, bool]) -> LoadedPlugin | None:
-    """Load one plugin directory."""
+def load_plugin(
+    path: Path,
+    enabled_plugins: dict[str, bool],
+    *,
+    load_tools: bool = True,
+) -> LoadedPlugin | None:
+    """Load one plugin directory.
+
+    ``load_tools=False`` reads manifest/contributions without importing the
+    plugin's ``tools/*.py`` modules; read-only inventories pass it for plugins
+    the runtime would consider disabled.
+    """
     manifest, problem, manifest_path = read_plugin_manifest(path)
     if manifest is None:
         # Silent discovery failures are one of the questions the workbench
@@ -194,7 +204,7 @@ def load_plugin(path: Path, enabled_plugins: dict[str, bool]) -> LoadedPlugin | 
     skills = _load_plugin_skills(path / manifest.skills_dir)
     commands = _load_plugin_commands(path, manifest)
     agents = _load_plugin_agents(path, manifest)
-    tools = _load_plugin_tools(path, manifest) if enabled else []
+    tools = _load_plugin_tools(path, manifest) if enabled and load_tools else []
     hooks = _load_plugin_hooks(path / manifest.hooks_file)
     hooks_dir_file = path / "hooks" / "hooks.json"
     if not hooks and hooks_dir_file.exists():

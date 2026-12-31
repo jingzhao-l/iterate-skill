@@ -6,7 +6,7 @@ import shutil
 from dataclasses import dataclass
 
 from iterate_harness.api.provider import ProviderInfo
-from iterate_harness.config.settings import load_settings, save_settings
+from iterate_harness.config.settings import load_settings_for_update, save_settings
 from iterate_harness.voice.stream_stt import (
     STREAM_STT_UNAVAILABLE_REASON,
     stream_stt_available,
@@ -30,7 +30,7 @@ def toggle_voice_mode(enabled: bool | None = None) -> bool:
     is written back to the global settings file so it survives the session —
     the same persistence contract as ``/vim`` / ``/fast`` / ``/output-style``.
     """
-    settings = load_settings()
+    settings = load_settings_for_update()
     new_state = bool(enabled) if enabled is not None else not bool(settings.voice_mode)
     if bool(settings.voice_mode) != new_state:
         settings.voice_mode = new_state

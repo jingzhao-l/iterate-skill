@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
-from ..config.settings import Settings, load_settings
+from ..config.settings import Settings, load_settings_readonly
 from ..mcp.inventory import mcp_transport_preview
 from ..skills.bundled import get_bundled_skills
 from ..skills.loader import load_user_skills
@@ -443,7 +443,7 @@ def build_plugin_inventory(
     ``source`` filters ``user`` / ``project`` / ``extra`` (``invalid`` selects
     plugins whose manifest failed to parse).
     """
-    resolved = settings or load_settings()
+    resolved = settings or load_settings_readonly()
     root = Path(project_root or Path.cwd()).expanduser().resolve()
     scan = _scan_roots(resolved, root, extra_roots)
 
@@ -486,7 +486,18 @@ def build_plugin_inventory(
             }
         else:
             try:
-                plugin = load_plugin(candidate.directory, resolved.enabled_plugins)
+                # A project plugin blocked by allow_project_plugins=false is
+                # never loaded by the runtime, so its tools/ modules must not
+                # be imported/executed by this read-only inventory either.
+                blocked = candidate.source == "project" and not resolved.allow_project_plugins
+                tools_enabled = not blocked and resolved.enabled_plugins.get(
+                    manifest.name, manifest.enabled_by_default
+                )
+                plugin = load_plugin(
+                    candidate.directory,
+                    resolved.enabled_plugins,
+                    load_tools=tools_enabled,
+                )
             except Exception as exc:  # noqa: BLE001 - one plugin must not hide the rest
                 plugin = None
                 manifest_problem = f"{type(exc).__name__}: {exc}"

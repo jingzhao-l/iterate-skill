@@ -564,7 +564,13 @@ def _validate_slots(profiles: dict[str, ProviderProfile]) -> list[dict[str, str]
     by_slot: dict[str, list[str]] = {}
     for name, profile in profiles.items():
         slot = (profile.credential_slot or "").strip()
-        if slot and auth_source_uses_api_key(profile.auth_source):
+        # Empty auth_source resolves to the provider's default source, which
+        # is an API-key source for standard providers; two profiles sharing a
+        # slot then read/write the same credential.
+        auth_source = (profile.auth_source or "").strip() or default_auth_source_for_provider(
+            profile.provider, profile.api_format
+        )
+        if slot and auth_source_uses_api_key(auth_source):
             by_slot.setdefault(slot, []).append(name)
     for slot, names in sorted(by_slot.items()):
         if len(names) < 2:

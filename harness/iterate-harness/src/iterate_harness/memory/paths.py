@@ -5,7 +5,7 @@ from __future__ import annotations
 from hashlib import sha1
 from pathlib import Path
 
-from iterate_harness.config.paths import get_data_dir
+from iterate_harness.config.paths import resolve_data_dir
 
 
 def project_memory_dir(cwd: str | Path) -> Path:
@@ -17,7 +17,7 @@ def project_memory_dir(cwd: str | Path) -> Path:
     """
     path = Path(cwd).resolve()
     digest = sha1(str(path).encode("utf-8")).hexdigest()[:12]
-    return get_data_dir() / "memory" / f"{path.name}-{digest}"
+    return resolve_data_dir() / "memory" / f"{path.name}-{digest}"
 
 
 def get_project_memory_dir(cwd: str | Path) -> Path:

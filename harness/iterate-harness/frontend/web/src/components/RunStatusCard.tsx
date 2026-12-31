@@ -53,6 +53,7 @@ interface RunStatusCardProps {
   status: ChatRunStatus | null;
   loading: boolean;
   busy: boolean;
+  controlsDisabled?: boolean;
   onControl: (action: "pause" | "resume" | "stop") => void;
   onStart: () => void;
 }
@@ -61,6 +62,7 @@ export default function RunStatusCard({
   status,
   loading,
   busy,
+  controlsDisabled = false,
   onControl,
   onStart,
 }: RunStatusCardProps): React.JSX.Element {
@@ -152,12 +154,20 @@ export default function RunStatusCard({
 
       <div className="run-controls">
         {status.state === "running" && !waiting && (
-          <button className="btn" onClick={() => onControl("pause")} disabled={busy}>
+          <button
+            className="btn"
+            onClick={() => onControl("pause")}
+            disabled={busy || controlsDisabled}
+          >
             暂停
           </button>
         )}
         {status.waiting_for === "user_select" && (
-          <button className="btn" onClick={() => onControl("resume")} disabled={busy}>
+          <button
+            className="btn"
+            onClick={() => onControl("resume")}
+            disabled={busy || controlsDisabled}
+          >
             继续
           </button>
         )}
@@ -165,7 +175,11 @@ export default function RunStatusCard({
           status.state === "starting" ||
           status.state === "paused" ||
           status.state === "pausing") && (
-          <button className="btn danger" onClick={() => onControl("stop")} disabled={busy}>
+          <button
+            className="btn danger"
+            onClick={() => onControl("stop")}
+            disabled={busy || controlsDisabled}
+          >
             停止
           </button>
         )}

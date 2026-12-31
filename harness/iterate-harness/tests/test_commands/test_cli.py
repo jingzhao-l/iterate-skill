@@ -750,6 +750,53 @@ class TestTyperDefaultNormalization:
         assert captured["host"] == "127.0.0.1"
         assert captured["port"] == 0
 
+    def test_doctor_direct_call_normalizes_defaults(self, tmp_path, monkeypatch, capsys):
+        """``ih doctor`` called from Python must not render OptionInfo objects."""
+        monkeypatch.setenv("ITERATE_CONFIG_DIR", str(tmp_path / "config"))
+        monkeypatch.setenv("HOME", str(tmp_path))
+        with pytest.raises(typer.Exit) as exc_info:
+            cli.doctor_cmd(project_root=str(tmp_path))
+        assert exc_info.value.exit_code in (0, 1)
+        out = capsys.readouterr().out
+        assert "OptionInfo" not in out
+        assert str(tmp_path) in out
+        assert "summary:" in out
+
+    def test_capabilities_direct_call_normalizes_defaults(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("ITERATE_CONFIG_DIR", str(tmp_path / "config"))
+        monkeypatch.setenv("HOME", str(tmp_path))
+        with pytest.raises(typer.Exit) as exc_info:
+            cli.capabilities_cmd(project_root=str(tmp_path), as_json=True)
+        assert exc_info.value.exit_code in (0, 1)
+        out = capsys.readouterr().out
+        assert "OptionInfo" not in out
+        payload = json.loads(out)
+        assert isinstance(payload, dict)
+
+    def test_audit_direct_call_normalizes_defaults(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv("ITERATE_CONFIG_DIR", str(tmp_path / "config"))
+        with pytest.raises(typer.Exit) as exc_info:
+            cli.audit_cmd(project_root=str(tmp_path))
+        assert exc_info.value.exit_code == 0
+        out = capsys.readouterr().out
+        assert "OptionInfo" not in out
+
+    def test_audit_direct_call_json_flag(self, tmp_path, monkeypatch, capsys):
+        with pytest.raises(typer.Exit) as exc_info:
+            cli.audit_cmd(project_root=str(tmp_path), as_json=True)
+        assert exc_info.value.exit_code == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["project_root"] == str(tmp_path.resolve())
+        assert payload["entries"] == []
+
+    def test_iterate_trend_direct_call_normalizes_defaults(self, tmp_path, monkeypatch, capsys):
+        """An unnormalized ``fail_on_new`` OptionInfo crashed on ``.strip()``."""
+        monkeypatch.chdir(tmp_path)
+        cli.iterate_trend()
+        out = capsys.readouterr().out
+        assert "OptionInfo" not in out
+        assert "trend" in out.lower() or "run" in out.lower() or out.strip() != ""
+
 
 # ---- interactive picker validation ----
 
