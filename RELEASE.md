@@ -3061,6 +3061,44 @@ stamp 不匹配会自动重装到新 tag。
 >         **清洁门禁**：工作区干净、origin/main 同步、独立仓 main 无未推送、Dependabot 0、
 >         issue/PR 0、仅保留 backup/* 与 main、worktree 仅主工作区、`git worktree prune`
 >         无输出。**遗留**：无。
+>         **3.28.0 发布记录（2027-01-01）**：分诊判定闭环补齐 + 实现审查硬化。
+>         **取号**：新增分诊导出构建器与面板导出按钮、指派修复按 y/n/a 判定过滤、分诊面板无障碍，
+>         纯增量 UX/行为修正，按语义化版本为 minor（3.27.0 → 3.28.0）。
+>         **上游 dsh**：`gh release list --repo deepseek-ai/deepseek-harness --limit 3` 核验最新
+>         仍为 `v0.4.1-alpha.1` / `dsh-v0.4.1-alpha.1`（2026-12-29），已在 v3.27 写入
+>         `dshReleases`（50 个兼容版本）并对齐 devDeps，本轮无新上游版本、无新的可转化能力；
+>         既有 backlog（侧栏/工作区槽位、代码评审扩展、辅助模型路由、`cordis_inspect`
+>         预检诊断、environment 元数据）保持待评估。
+>         **C 类净新增（用户可感知）**：`lib/parse.js` `buildTriageExport(triageState, findings, lang)`
+>         生成完整 Markdown 分诊报告（全部 keep/skip/ignore 判定、总数与三类计数、1-based 序号、
+>         `file:line`、维度、严重度、转义 `|` 与换行、中英双语、空 findings 返回 `''`、畸形输入
+>         不抛错且非法判定回退 keep）；`TriagePanel` 新增「导出分诊结果 / Export triage」复制按钮
+>         （已复制/失败状态、无 findings 禁用解释），`skip` 不再只存于 localStorage；「指派修复」
+>         只指派 `y`（keep）finding（排除 `n`/`a`，标题显示可修复数，无可修项时禁用解释）；
+>         分诊面板无障碍（行 `role="listbox"` + `aria-label`、判定按钮 `aria-pressed`、批量
+>         y/n/a 按钮 `aria-label` + `title`，中英文案同步 i18n 契约）。
+>         **审计修复**：`iterate_triage` 空操作（重复 apply / 空 payload / 未命中 remove /
+>         空或缺失列表 clear）真正 no-op（不重写等价配置、不生成备份、不创建
+>         `iterate.config.yaml`，返回计数与 `backupPath: null`，工具描述同步）；
+>         `validateConfig` / `validateConfigUpdates` 拒绝空白 `validation.commands`，
+>         `flattenCommands` 裁剪并丢弃空白/非字符串，`isCommandAllowed` 拒绝空命令
+>         （防空 shell exit 0 伪造通过）；加固 `test/fence.test.ts` 剪贴板失败用例（`act` 内
+>         仅冲刷 microtask，避免高负载下 1600ms 自动复位计时器抢先触发假失败）。
+>         **验证**：主仓 `npm run typecheck` 三程序 0 错误；`npm test` **1698 passed / 0 failed /
+>         0 skipped**（363 suites，此前 1683 / 362）；`npm run build && npm run build:client`
+>         干净；`test/package-contract.test.ts` 18 passed；`git diff --check` 干净；文档
+>         （CHANGELOG/README/README.zh-CN/DESIGN）同步并写入 `.release/iterate-plugin`。
+>         **发布**：主仓 `e9e5a332` 推送 origin/main；独立仓 `.release/iterate-plugin`
+>         `f315063`（tag `v3.28.0`，tag object `be48fc34`）推送 origin/main 与 tag；
+>         GitHub Release `v3.28.0` 经 npm-publish workflow `53119153343`（release 事件）
+>         以 OIDC provenance 成功发布（含 provenance 签署，npm 提示处理数分钟后可用）；
+>         稍后处理后端 Dependabot PR #5（js-yaml 4.3.2 → 4.3.3 安全补丁）`--squash --admin`
+>         合并为独立仓 `e7dbd7a` 并删除分支，主仓同步为 `326f4e3d`；npm registry `latest`
+>         验证 `3.28.0`（published 2027-01-01T09:29:46Z）；主仓与独立仓 main 内容除
+>         `.github`（发布 workflow 仅独立仓持有）外完全一致。
+>         **清洁门禁**：工作区干净、origin/main 同步（主仓 + 独立仓）、Dependabot open 0（两仓）、
+>         issue 0 / PR 0（两仓，PR #5 已合并）、仅保留 backup/* 与 main、worktree 仅主工作区、
+>         `git worktree prune` 无输出。**遗留**：无。
 
 ---
 
