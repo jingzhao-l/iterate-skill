@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -518,7 +519,9 @@ def _zip_dir(directory: str, zip_path: str) -> None:
                 # os.access, which consults the calling user and would make
                 # the archive depend on who ran the build.
                 mode = 0o755 if os.stat(full).st_mode & 0o111 else 0o644
-                info.external_attr = (0o40000 | mode) << 16
+                # S_IFREG (0o100000) — 0o40000 is S_IFDIR, which labelled every
+                # packaged file as a directory in the zip's Unix mode bits.
+                info.external_attr = (stat.S_IFREG | mode) << 16
                 archive.writestr(info, payload)
 
 
@@ -595,19 +598,62 @@ def validate_zip(zip_path: str) -> tuple[list[str], list[str], int]:
     names: list[str] = []
     seen: set[str] = set()
     with zipfile.ZipFile(zip_path) as archive:
-        names = archive.namelist()
-        for entry in names:
+        infos = archive.infolist()
+        names = [info.filename for info in infos]
+        for info in infos:
+            entry = info.filename
+            raw_name = info.orig_filename
+            if "\x00" in raw_name or "\x00" in entry:
+                errors.append(f"unsafe member path in package: {raw_name!r}")
             if entry in seen:
                 # A zip may legally list the same name twice; the second entry
                 # silently shadows the first on extraction, so a package must
                 # never carry duplicates.
                 errors.append(f"duplicate member in package: {entry}")
             seen.add(entry)
-            parts = entry.split("/")
+
+            # Reject absolute paths, traversal/dot segments, backslashes and
+            # empty components: the validator used to inspect only the first
+            # component, so `iterate/../../evil.txt` passed `check`.
+            trailing_slash = entry.endswith("/")
+            core = entry[:-1] if trailing_slash else entry
+            parts = core.split("/")
+            unsafe = (
+                not core
+                or entry.startswith("/")
+                or os.path.isabs(entry)
+                or bool(re.match(r"^[A-Za-z]:", entry))
+                or "\\" in entry
+                or any(part in ("", ".", "..") for part in parts)
+            )
+            if unsafe:
+                errors.append(f"unsafe member path in package: {entry!r}")
+
+            # File-type bits from the Unix mode in external_attr. Normal
+            # created entries often carry no type bits (mode == 0); accept
+            # those, but reject symlinks and special files outright and
+            # require directory entries to use a trailing slash.
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == stat.S_IFLNK:
+                errors.append(f"symlink member not allowed in package: {entry!r}")
+            elif mode not in (0, stat.S_IFREG, stat.S_IFDIR):
+                errors.append(
+                    f"non-regular member not allowed in package: {entry!r}"
+                )
+            elif mode == stat.S_IFDIR and not trailing_slash:
+                errors.append(
+                    f"directory member must end with '/': {entry!r}"
+                )
+            elif mode == stat.S_IFREG and trailing_slash:
+                errors.append(
+                    f"file member must not end with '/': {entry!r}"
+                )
+
+            raw_parts = entry.split("/")
             # Skill-only rule: no harness/ or kernel/ (or any other mandatory
             # exclude) anywhere in the package, at any depth.
             for forbidden in MANDATORY_EXCLUDES:
-                if forbidden in parts:
+                if forbidden in raw_parts:
                     errors.append(f"{forbidden}/ present in package: {entry}")
     if not names:
         errors.append("empty zip")

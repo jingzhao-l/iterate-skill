@@ -125,6 +125,109 @@ class TestSafeMembers:
         assert names == ["iterate/link"]
 
 
+def _zip_with_modes(
+    path: Path, entries: list[tuple[str, bytes, int | None]]
+) -> Path:
+    """Write ``entries`` (name, data, unix type/mode bits or None) to ``path``."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as archive:
+        for name, data, mode in entries:
+            info = zipfile.ZipInfo(name)
+            if mode is not None:
+                info.create_system = 3
+                info.external_attr = mode << 16
+            archive.writestr(info, data)
+    return path
+
+
+class TestValidateZipSafety:
+    """``validate_zip`` must reject traversal, symlinks and special entries.
+
+    Regression: validation checked only the first path component, so
+    ``iterate/../../evil.txt`` and symlink members passed ``check`` (exit 0).
+    """
+
+    def _valid_entries(self) -> list[tuple[str, bytes, int | None]]:
+        return [
+            ("iterate/SKILL.md", b"---\nname: iterate\n---\n", 0o100644),
+            ("iterate/a.txt", b"a", None),
+        ]
+
+    def test_normal_zip_and_directory_entry_accepted(self, tmp_path: Path) -> None:
+        entries = [
+            ("iterate/", b"", 0o040755),
+            ("iterate/SKILL.md", b"---\nname: iterate\n---\n", 0o100644),
+            ("iterate/a.txt", b"a", None),
+        ]
+        path = _zip_with_modes(tmp_path / "good.zip", entries)
+        errors, _warnings, _size = publish_qoder.validate_zip(str(path))
+        assert errors == []
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "iterate/../../evil.txt",
+            "iterate/../evil.txt",
+            "iterate/./dot.txt",
+            "/etc/passwd",
+            "iterate/../SKILL.md",
+        ],
+    )
+    def test_rejects_traversal_dot_and_absolute_paths(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        path = _zip_with_modes(
+            tmp_path / "bad.zip",
+            [*self._valid_entries(), (name, b"x", 0o100644)],
+        )
+        errors, _warnings, _size = publish_qoder.validate_zip(str(path))
+        assert any("unsafe member path" in error for error in errors), errors
+
+    def test_rejects_backslash_member(self, tmp_path: Path) -> None:
+        path = _zip_with_modes(
+            tmp_path / "bad.zip",
+            [*self._valid_entries(), ("iterate\\..\\evil.txt", b"x", 0o100644)],
+        )
+        errors, _warnings, _size = publish_qoder.validate_zip(str(path))
+        assert any("unsafe member path" in error for error in errors), errors
+
+    def test_rejects_symlink_member(self, tmp_path: Path) -> None:
+        path = _zip_with_modes(
+            tmp_path / "bad.zip",
+            [*self._valid_entries(), ("iterate/link", b"../../etc/passwd", 0o120777)],
+        )
+        errors, _warnings, _size = publish_qoder.validate_zip(str(path))
+        assert any("symlink member" in error for error in errors), errors
+
+    def test_rejects_special_file_member(self, tmp_path: Path) -> None:
+        path = _zip_with_modes(
+            tmp_path / "bad.zip",
+            [*self._valid_entries(), ("iterate/fifo", b"", 0o010644)],
+        )
+        errors, _warnings, _size = publish_qoder.validate_zip(str(path))
+        assert any("non-regular member" in error for error in errors), errors
+
+    def test_rejects_file_entry_with_trailing_slash(self, tmp_path: Path) -> None:
+        path = _zip_with_modes(
+            tmp_path / "bad.zip",
+            [*self._valid_entries(), ("iterate/not-a-dir/", b"", 0o100644)],
+        )
+        errors, _warnings, _size = publish_qoder.validate_zip(str(path))
+        assert any("must not end with '/'" in error for error in errors), errors
+
+    def test_check_package_fails_on_traversal_zip(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        path = _zip_with_modes(
+            tmp_path / "bad.zip",
+            [*self._valid_entries(), ("iterate/../../evil.txt", b"x", 0o100644)],
+        )
+        rc = publish_qoder.check_package(str(path))
+        captured = capsys.readouterr()
+        assert rc == 1
+        assert "unsafe member path" in captured.err
+        assert "ok:" not in captured.out
+
+
 def _minimal_source(tmp_path: Path) -> Path:
     """A minimal publishable skill tree (SKILL.md + one file)."""
     source = tmp_path / "src"
@@ -443,6 +546,16 @@ class TestDeterministicZip:
         with zipfile.ZipFile(out) as archive:
             for info in archive.infolist():
                 assert info.date_time == (1980, 1, 1, 0, 0, 0), info.filename
+
+    def test_file_members_are_marked_as_regular_files(self, tmp_path: Path) -> None:
+        """Regression: entries used S_IFDIR (0o40000) instead of S_IFREG."""
+        tree = self._make_tree(tmp_path)
+        out = tmp_path / "pkg.zip"
+        publish_qoder._zip_dir(str(tree), str(out))
+        with zipfile.ZipFile(out) as archive:
+            for info in archive.infolist():
+                mode = (info.external_attr >> 16) & 0o170000
+                assert mode == 0o100000, (info.filename, oct(mode))
 
     def test_content_round_trips(self, tmp_path: Path) -> None:
         tree = self._make_tree(tmp_path)
