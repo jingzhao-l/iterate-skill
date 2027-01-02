@@ -5,6 +5,46 @@
 
 ---
 
+## [3.28.0] — 2027-01-02
+
+minor：新增 `iterate report --format html`——同一份项目健康报告可直接输出为
+自包含单文件 HTML（离线可读、亮/暗色自适应），CI 模板同步产出 `report.html`。
+同轮 review-bugbot 全面复审确认 5 处缺陷并全部修复，另修复 Qoder 包校验与
+`_zip_dir` 文件类型标记问题，每一项均附可复现回归测试。测试套件 2240 → 2269。
+
+### 新增功能
+- **`iterate report --format html`**（+10 回归）：自包含单文件 HTML5 报告，
+  内联 CSS、无脚本/外部资源；支持亮/暗色 `prefers-color-scheme`；摘要卡片、
+  技术栈/配置/健康检查表格、漂移建议、下一步操作；按项目配置中/英双语；
+  项目可控字段完整 HTML 转义；沿用 `--out`/`--force`/`--strict` 与退出码
+  契约；`--json --format html` 为用法错误（exit 2）。CI 模板
+  （`templates/ci-workflow.yml` 与 `iterate_cli/data/ci-workflow.yml`）同时
+  生成并上传 `report.html` 与 `report.json`。
+- **README / README.zh-CN / SKILL.md**：补充 HTML 报告用法与 CI 产物说明。
+
+### 修复
+- **returning-user 仅个性化 onboarding 不再重写无关产物**（+3 回归）：
+  拒绝基础配置更新但完成个性化时只调用 `save_personalization` 持久化个性化，
+  保留 AI 维护的 `ITERATE.md` 区段、`completed_at`、fingerprints，且不再产生
+  `.onboard-*` 备份；损坏配置时干净报错（exit 1）。
+- **Qoder 包校验拒绝路径穿越/符号链接/特殊文件 + 文件模式修正**（+11 回归）：
+  `validate_zip` 拒绝绝对路径、`..`/`.` 段、反斜杠、NUL、符号链接与非普通
+  文件，并要求目录项以 `/` 结尾，`check_package` 对恶意包返回 1；同步修正
+  `_zip_dir` 把文件成员标成 `S_IFDIR` 而非 `S_IFREG` 的错误。
+- **非 UTF-8 模板不再导致 `template show`/`apply` 崩溃**（+4 回归）：
+  `read_template` 捕获 `UnicodeDecodeError` 并按不可读安装错误处理，人工与
+  `--json` 模式均稳定返回 exit 1 与重装提示，不产出裸 traceback 或文件。
+- **npm 安装器 pipx 失败时回退 `pip --user`**（+5 回归）：`installCli` 在
+  `pipx install` 失败后给出 warning 并尝试 `python -m pip install --user`，
+  保留 PEP 668 指引与通用失败非致命返回；抽出可注入依赖并导出 `installCli`。
+- **npm 安装器畸形 `GITHUB_TOKEN` 不再破坏 `--help`/`--version`**（+3 回归）：
+  `parseArgs` 延后到参数解析完成后才规范化环境 token；正常安装仍校验畸形
+  环境 token，显式 `--token` 始终覆盖环境值。
+- **测试：`backup restore` 断言去掉硬编码年份**（测试加固）：跨年后
+  `test_restore_yes_end_to_end` 不再误报失败。
+
+---
+
 ## [3.27.0] — 2026-12-31
 
 minor：新增 `iterate template apply <name>`——把内置模板直接落地到项目（或任意
