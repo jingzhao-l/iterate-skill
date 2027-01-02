@@ -46,6 +46,7 @@ jobs:
         run: |
           mkdir -p iterate-report
           iterate report --json --out iterate-report/report.json
+          iterate report --format html --out iterate-report/report.html
 
       - uses: actions/upload-artifact@v4
         with:

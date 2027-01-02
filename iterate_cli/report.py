@@ -12,9 +12,10 @@ handler owns file writes and exit codes, so this logic is directly testable.
 
 Exit-code semantics mirror ``doctor``: a report with errors is a failed gate
 (``summary.blocking`` is true), and ``--strict`` additionally treats warnings
-as blocking. ``--format`` is deliberately absent: Markdown is the human
-document and the global ``--json`` flag is the machine document, matching the
-contract every other command already follows.
+as blocking. Besides Markdown and JSON, ``--format`` selects SARIF
+(``iterate_cli.sarif``), JUnit (``iterate_cli.junit``) or a self-contained
+HTML document (:func:`render_html`) that can be opened in a browser or
+uploaded as a CI artifact.
 
 Since v3.20.0 the Markdown report can also be appended to the GitHub Actions
 run-summary page (``--github-summary`` / ``--no-github-summary``, auto-enabled
@@ -26,6 +27,7 @@ is best-effort (an unwritable summary warns instead of failing the gate).
 
 from __future__ import annotations
 
+import html
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -439,6 +441,7 @@ def _status_line(report: dict[str, Any], labels: dict[str, str]) -> str:
 
 
 def _drift_line(report: dict[str, Any], labels: dict[str, str]) -> str:
+    """Plain (unescaped) drift description; callers escape for their format."""
     drift = report.get("drift")
     if drift == "none":
         return labels["drift_none"]
@@ -446,7 +449,7 @@ def _drift_line(report: dict[str, Any], labels: dict[str, str]) -> str:
         return labels["drift_disabled"]
     if drift in (None, "unknown"):
         return labels["drift_unknown"]
-    return _cell(str(drift))
+    return str(drift)
 
 
 def render_markdown(report: dict[str, Any]) -> str:
@@ -496,7 +499,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- **{labels['project']}**: {_code(report.get('project'))}",
         f"- **{labels['onboarding']}**: {onboarding_value}",
         f"- **{labels['health']}**: {_status_line(report, labels)}",
-        f"- **{labels['drift']}**: {_drift_line(report, labels)}",
+        f"- **{labels['drift']}**: {_cell(_drift_line(report, labels))}",
         "",
         f"## {labels['tech_stack']}",
         "",
@@ -577,3 +580,363 @@ def report_json(report: dict[str, Any]) -> str:
     import json
 
     return json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n"
+
+
+#: Inline, dependency-free stylesheet for the HTML report. Kept as a plain
+#: string (not an f-string) so CSS braces never need escaping. Colours carry
+#: semantic meaning only (health/severity), and both light and dark schemes
+#: are supported through ``prefers-color-scheme``. ``@media print`` drops the
+#: background so a saved report reads cleanly on paper / PDF.
+_HTML_STYLE = """
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --surface: #f6f7f9;
+  --border: #d8dde3;
+  --text: #1b1f24;
+  --muted: #5b6570;
+  --ok-bg: #e6f4ea;
+  --ok-fg: #136c33;
+  --warn-bg: #fff4d6;
+  --warn-fg: #7a5200;
+  --err-bg: #fde7e7;
+  --err-fg: #9b1c1c;
+  --accent: #2457a7;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171b;
+    --surface: #1d2228;
+    --border: #343c45;
+    --text: #e7ebef;
+    --muted: #a3adb8;
+    --ok-bg: #12331f;
+    --ok-fg: #8ee0a6;
+    --warn-bg: #3a2d09;
+    --warn-fg: #f5cf70;
+    --err-bg: #3d1717;
+    --err-fg: #ff9b9b;
+    --accent: #8ab4f8;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+}
+main {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 32px 20px 48px;
+}
+header { margin-bottom: 24px; }
+h1 { font-size: 1.75rem; line-height: 1.25; margin: 0 0 4px; }
+h2 { font-size: 1.15rem; margin: 32px 0 12px; }
+.meta { color: var(--muted); margin: 0 0 16px; }
+.summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 12px 14px;
+}
+.card .label { color: var(--muted); font-size: 0.78rem; text-transform: uppercase;
+  letter-spacing: 0.04em; }
+.card .value { font-size: 1.05rem; font-weight: 600; margin-top: 2px; }
+.health-ok { background: var(--ok-bg); color: var(--ok-fg); }
+.health-warn { background: var(--warn-bg); color: var(--warn-fg); }
+.health-err { background: var(--err-bg); color: var(--err-fg); }
+dl.meta-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 12px 0 0;
+}
+dl.meta-list dt { color: var(--muted); }
+dl.meta-list dd { margin: 0; overflow-wrap: anywhere; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+th { color: var(--muted); font-size: 0.8rem; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.03em; }
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 4px;
+  overflow-wrap: anywhere;
+}
+.badge {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sev-error { background: var(--err-bg); color: var(--err-fg); }
+.sev-warn { background: var(--warn-bg); color: var(--warn-fg); }
+.sev-ok { background: var(--ok-bg); color: var(--ok-fg); }
+.detail { color: var(--muted); margin-top: 4px; }
+.callout {
+  border-left: 4px solid var(--accent);
+  background: var(--surface);
+  padding: 10px 14px;
+  border-radius: 0 6px 6px 0;
+  margin: 16px 0;
+}
+ol.next { padding-left: 22px; }
+ol.next li { margin: 4px 0; }
+.empty { color: var(--muted); }
+footer { margin-top: 36px; color: var(--muted); font-size: 0.82rem;
+  border-top: 1px solid var(--border); padding-top: 12px; }
+@media print {
+  body { background: #ffffff; color: #000000; }
+  .card, .callout, code { background: transparent; }
+  main { max-width: none; }
+}
+"""
+
+
+def _h(value: Any, none: str = "—") -> str:
+    """HTML-escape a project-controlled value (None/empty renders as ``none``)."""
+    text = none if value is None or value == "" else str(value)
+    return html.escape(text, quote=True)
+
+
+def _h_multiline(value: Any, none: str = "—") -> str:
+    """HTML-escape a value and preserve its line breaks as ``<br>``."""
+    text = none if value is None or value == "" else str(value)
+    escaped = html.escape(text, quote=True)
+    return escaped.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
+
+
+def render_html(report: dict[str, Any]) -> str:
+    """Render a report dict as one self-contained HTML document.
+
+    The output is deterministic (apart from ``generated_at``), has no external
+    assets or scripts (so it works offline and in a restrictive CI artifact
+    viewer), and follows the project's configured language. Every
+    project-controlled string is HTML-escaped, because a report may describe a
+    hostile repository (findings quoting a file path, config value, or package
+    name) and is often opened directly in a browser.
+
+    Args:
+        report: A value returned by :func:`build_report`.
+
+    Returns:
+        A complete HTML5 document ending in a newline.
+    """
+    lang = report.get("language", "en")
+    if lang not in _LABELS:
+        lang = "en"
+    labels = _LABELS[lang]
+    none = labels["none"]
+    onboarding = report.get("onboarding") or {}
+    config = report.get("config") or {}
+    scan = report.get("scan") or {}
+    doctor = report.get("doctor") or {}
+    findings = doctor.get("findings") or []
+    summary = report.get("summary") or {}
+    health = str(summary.get("health") or "errors")
+    health_class = {
+        "healthy": "health-ok",
+        "warnings": "health-warn",
+    }.get(health, "health-err")
+
+    if report.get("onboarded"):
+        onboarding_value = labels["onboarded"]
+        details = []
+        if onboarding.get("channel") not in (None, "", "unknown"):
+            details.append(f"{labels['channel']}: {_h(onboarding['channel'])}")
+        if onboarding.get("completed_at") not in (None, "", "unknown"):
+            details.append(f"{labels['completed']}: {_h(onboarding['completed_at'])}")
+        if details:
+            onboarding_value += f" ({', '.join(details)})"
+    else:
+        onboarding_value = labels["not_onboarded"]
+
+    def table(rows: list[tuple[str, str]]) -> str:
+        body = "\n".join(
+            f"<tr><th scope=\"row\">{_h(key)}</th><td>{value}</td></tr>"
+            for key, value in rows
+        )
+        return (
+            '<div class="table-wrap"><table>'
+            f"<thead><tr><th>{_h(labels['item'])}</th>"
+            f"<th>{_h(labels['value'])}</th></tr></thead>"
+            f"<tbody>\n{body}\n</tbody></table></div>"
+        )
+
+    def code_cell(value: Any) -> str:
+        text = "—" if value is None or value == "" else str(value)
+        if text == "—":
+            return _h(text)
+        return f"<code>{_h(text)}</code>"
+
+    tech_rows = [
+        (labels["languages"], _h(_join(scan.get("detected_languages"), none))),
+        (labels["manifests"], _h(_join(scan.get("manifests"), none))),
+        (
+            labels["package_managers"],
+            _h(_join(scan.get("detected_package_managers"), none)),
+        ),
+        (labels["features"], _h(_join(report.get("features"), none))),
+    ]
+    config_rows = [
+        (labels["target_branch"], code_cell(config.get("target_branch", "—"))),
+        (labels["review_scope"], code_cell(config.get("review_scope", "—"))),
+        (labels["max_rounds"], code_cell(config.get("max_rounds", "—"))),
+        (labels["dimensions"], _h(_join(config.get("dimensions"), none))),
+        (
+            labels["dimension_sets"],
+            _h(_join(_dimension_set_names(config), none)),
+        ),
+        (labels["validation"], _h(_validation_summary(config, none))),
+        (labels["whitelist"], _h(_join(_whitelist(config), none))),
+        (labels["personalization"], _h(report.get("personalization_rules", 0))),
+    ]
+
+    if findings:
+        finding_rows = []
+        for finding in findings:
+            severity = str(finding.get("severity", ""))
+            if severity not in ("error", "warn", "ok"):
+                severity_class = "sev-warn"
+            else:
+                severity_class = f"sev-{severity}"
+            icon = _SEVERITY_ICONS.get(severity, "")
+            message = _h_multiline(finding.get("message"))
+            detail = finding.get("detail")
+            detail_html = ""
+            if detail not in (None, ""):
+                detail_html = f'<div class="detail">{_h_multiline(detail)}</div>'
+            finding_rows.append(
+                "<tr>"
+                f'<td><span class="badge {severity_class}">'
+                f"{_h(icon + ' ' + severity if icon else severity)}</span></td>"
+                f"<td><code>{_h(finding.get('check'))}</code></td>"
+                f"<td>{message}{detail_html}</td>"
+                "</tr>"
+            )
+        findings_html = (
+            '<div class="table-wrap"><table>'
+            f"<thead><tr><th>{_h(labels['severity'])}</th>"
+            f"<th>{_h(labels['check'])}</th>"
+            f"<th>{_h(labels['finding'])}</th></tr></thead>"
+            "<tbody>\n" + "\n".join(finding_rows) + "\n</tbody></table></div>"
+        )
+    else:
+        findings_html = f'<p class="empty">{_h(none)}</p>'
+
+    advice = report.get("drift_advice")
+    advice_html = ""
+    if advice:
+        advice_html = (
+            f'<div class="callout"><strong>{_h(labels["drift_advice"])}</strong>: '
+            f"{_h_multiline(advice)}</div>"
+        )
+
+    actions = report.get("next_actions") or []
+    if actions:
+        actions_html = (
+            '<ol class="next">'
+            + "".join(f"<li><code>{_h(action)}</code></li>" for action in actions)
+            + "</ol>"
+        )
+    else:
+        actions_html = f'<p class="empty">{_h(none)}</p>'
+
+    # The label carries a Markdown code span around the command name; render
+    # it as real ``<code>`` markup instead of letting literal backticks show.
+    tagline_html = "".join(
+        f"<code>{_h(part)}</code>" if index % 2 else _h(part)
+        for index, part in enumerate(str(labels["tagline"]).split("`"))
+    )
+    project = _h(report.get("project"))
+    status_line = _h(_status_line(report, labels))
+    severity_label = {
+        "healthy": labels["healthy"],
+        "warnings": labels["warnings_only"],
+    }.get(health, labels["errors"])
+
+    parts = [
+        "<!DOCTYPE html>",
+        f'<html lang="{lang}">',
+        "<head>",
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        f"<title>{_h(labels['title'])} — {project}</title>",
+        f"<style>{_HTML_STYLE}</style>",
+        "</head>",
+        "<body>",
+        '<main class="report">',
+        "<header>",
+        f"<h1>{_h(labels['title'])}</h1>",
+        (
+            f'<p class="meta">{tagline_html} · iterate '
+            f"{_h(report.get('skill_version'))} · "
+            f"{_h(report.get('generated_at'))}</p>"
+        ),
+        '<div class="summary">',
+        (
+            f'<div class="card {health_class}"><div class="label">'
+            f"{_h(labels['health'])}</div>"
+            f'<div class="value">{_h(severity_label)}</div></div>'
+        ),
+        (
+            f'<div class="card"><div class="label">{_h(labels["passed"])}</div>'
+            f'<div class="value">{_h(summary.get("passed", 0))}</div></div>'
+        ),
+        (
+            f'<div class="card"><div class="label">{_h(labels["warnings"])}</div>'
+            f'<div class="value">{_h(summary.get("warnings", 0))}</div></div>'
+        ),
+        (
+            f'<div class="card"><div class="label">{_h(labels["errors_count"])}</div>'
+            f'<div class="value">{_h(summary.get("errors", 0))}</div></div>'
+        ),
+        "</div>",
+        '<dl class="meta-list">',
+        f"<dt>{_h(labels['project'])}</dt><dd><code>{project}</code></dd>",
+        f"<dt>{_h(labels['onboarding'])}</dt><dd>{onboarding_value}</dd>",
+        f"<dt>{_h(labels['health'])}</dt><dd>{status_line}</dd>",
+        f"<dt>{_h(labels['drift'])}</dt><dd>{_h(_drift_line(report, labels))}</dd>",
+        "</dl>",
+        "</header>",
+        f"<h2>{_h(labels['tech_stack'])}</h2>",
+        table(tech_rows),
+        f"<h2>{_h(labels['configuration'])}</h2>",
+        table(config_rows),
+        f"<h2>{_h(labels['health_checks'])}</h2>",
+        f"<p><strong>{_h(labels['summary'])}</strong>: {status_line}</p>",
+        findings_html,
+        advice_html,
+        f"<h2>{_h(labels['next_steps'])}</h2>",
+        actions_html,
+        (
+            f"<footer>iterate {_h(report.get('skill_version'))} · "
+            f"{_h(labels['generated'])} {_h(report.get('generated_at'))}</footer>"
+        ),
+        "</main>",
+        "</body>",
+        "</html>",
+        "",
+    ]
+    return "\n".join(parts)

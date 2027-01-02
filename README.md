@@ -581,11 +581,12 @@ iterate report --github-summary         # append the Markdown report to $GITHUB_
                                         #   GITHUB_STEP_SUMMARY is set, --no-github-summary disables
 iterate report --format sarif --out iterate.sarif  # SARIF 2.1.0 for GitHub Code scanning
 iterate report --format junit --out iterate-junit.xml  # JUnit XML for CI test dashboards
+iterate report --format html --out report.html  # self-contained HTML page for browsers/artifacts
 ```
 
 The Markdown contains the tech stack, effective review configuration (target branch, scope, dimensions, dimension sets, validation/whitelist, personalization count), every doctor check as a table, drift + advice, and concrete next commands. Values are pipe/newline/backtick/HTML escaped, so the document is safe to paste as-is. `--out` refuses to overwrite an existing file (and iterate's own state files) unless `--force` is given, so a stray report can never clobber your notes. Exit code is `0` when healthy, `1` when the report is blocking (errors, plus warnings under `--strict`) — drop it into CI with no extra parsing.
 
-Inside GitHub Actions the report can also land where developers already look: `--github-summary` appends it to the workflow's run-summary page, so a CI run surfaces the whole document on the run-summary block (and `--annotate` pins each failing check on the diff). `iterate template show ci-workflow` prints a ready-to-paste `.github/workflows/iterate.yml` wiring both together plus a JSON artifact.
+Inside GitHub Actions the report can also land where developers already look: `--github-summary` appends it to the workflow's run-summary page, so a CI run surfaces the whole document on the run-summary block (and `--annotate` pins each failing check on the diff). `iterate template show ci-workflow` prints a ready-to-paste `.github/workflows/iterate.yml` wiring both together plus JSON and HTML artifacts.
 
 `--format sarif` emits a SARIF 2.1.0 document instead of Markdown/JSON: each failing doctor check becomes a result (`error`/`warning`) anchored to `iterate.config.yaml` or `ITERATE.md`, with a stable fingerprint so Code scanning tracks alerts across runs. Upload it with `github/codeql-action/upload-sarif`:
 
@@ -599,6 +600,8 @@ Inside GitHub Actions the report can also land where developers already look: `-
 It honours `--out`/`--force`, `--strict`, the same exit codes as the Markdown report, and `--json --format sarif` is rejected as a usage error (they ask for different documents).
 
 `--format junit` emits a JUnit XML document for CI test tabs (GitLab CI, Jenkins, CircleCI, Buildkite, GitHub Actions test reporters): every doctor finding becomes one `<testcase>` (`warn` → `<failure type="warning">`, `error` → `<error type="error">`, `ok` → passing), with project/version/health properties on the suite. Counts line up with the Markdown summary (`tests` = all checks, `failures` = warnings, `errors` = errors); exit codes, `--out`/`--force` and `--strict` behave exactly as in Markdown, and `--json --format junit` is rejected as a usage error.
+
+`--format html` emits one standalone HTML5 page you can open directly in a browser, save for a handoff, or upload as a CI artifact: inline CSS (no scripts, fonts, or CDN requests, so it works offline and in restricted artifact viewers), light/dark colour schemes, summary cards for health and pass/warn/error counts, the same tech-stack / configuration / health-check tables, drift advice, and next steps. It follows the project's `language` (`zh` / `en`), escapes every project-controlled value before it reaches markup (safe to open on a hostile repository), and honours `--out`/`--force`, `--strict`, and the Markdown report's exit codes; `--json --format html` is rejected as a usage error.
 
 ### iterate trend (project health history)
 

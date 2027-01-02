@@ -21,7 +21,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from iterate_cli.cli import main as cli_main
-from iterate_cli.report import _next_actions, build_report, render_markdown
+from iterate_cli.report import (
+    _next_actions,
+    build_report,
+    render_html,
+    render_markdown,
+)
 
 CONFIG = "iterate.config.yaml"
 MD = "ITERATE.md"
@@ -539,3 +544,217 @@ class TestNextActions:
             "--strict is a strict superset; errors already make plain doctor "
             "the complete fix, so a failing report must not repeat it"
         )
+
+
+class TestHtmlOutput:
+    """``iterate report --format html`` — self-contained browser/artifact page."""
+
+    def _minimal_report(self, **overrides):
+        report = {
+            "language": "en",
+            "skill_version": "9.9.9",
+            "generated_at": "2026-01-01T00:00:00Z",
+            "project": "/tmp/project",
+            "onboarded": True,
+            "onboarding": {"channel": "cli", "completed_at": "2026-01-01T00:00:00Z"},
+            "config": {},
+            "scan": {},
+            "features": [],
+            "summary": {
+                "passed": 1,
+                "warnings": 0,
+                "errors": 0,
+                "blocking": False,
+                "health": "healthy",
+            },
+            "doctor": {"findings": []},
+            "drift": "none",
+            "drift_advice": None,
+            "next_actions": ["iterate status"],
+            "personalization_rules": 0,
+        }
+        report.update(overrides)
+        return report
+
+    def test_html_is_self_contained_and_structured(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        _initialized(tmp_path, capsys)
+
+        code, out, err = _report(tmp_path, "--format", "html", capsys=capsys)
+
+        assert code == 0
+        assert err == ""
+        assert out.startswith("<!DOCTYPE html>\n")
+        assert '<html lang="en">' in out
+        assert '<meta name="viewport"' in out
+        assert "<style>" in out and "</style>" in out
+        assert '<h1>Iterate Project Report</h1>' in out
+        assert "<h2>Tech stack</h2>" in out
+        assert "<h2>Review configuration</h2>" in out
+        assert "<h2>Health checks</h2>" in out
+        assert "<h2>Next steps</h2>" in out
+        assert '<code>iterate status</code>' in out
+        # Offline-safe: no scripts and no external assets.
+        assert "<script" not in out.lower()
+        assert "http://" not in out and "https://" not in out
+        assert out.endswith("</html>\n")
+
+    def test_html_marks_acceptable_anchor_links_absent(self, tmp_path, capsys) -> None:
+        """Anchors with no href do not become external links."""
+        _initialized(tmp_path, capsys)
+        code, out, _ = _report(tmp_path, "--format", "html", capsys=capsys)
+        assert code == 0
+        assert " href=" not in out
+        assert " src=" not in out
+
+    def test_html_uses_project_language(self, tmp_path: Path, capsys) -> None:
+        _initialized(tmp_path, capsys)
+        config = tmp_path / CONFIG
+        config.write_text(
+            config.read_text(encoding="utf-8").replace("language: en", "language: zh"),
+            encoding="utf-8",
+        )
+        capsys.readouterr()
+
+        code, out, _ = _report(tmp_path, "--format", "html", capsys=capsys)
+
+        assert code == 0
+        assert '<html lang="zh">' in out
+        assert "<h1>Iterate 项目报告</h1>" in out
+        assert "<h2>技术栈</h2>" in out
+        assert "<h2>下一步</h2>" in out
+
+    def test_html_escapes_project_controlled_values(self) -> None:
+        report = self._minimal_report(
+            project='/tmp/<project>&"x',
+            features=['<b>feature</b>'],
+            config={"target_branch": "<main>", "dimensions": ["<dim>"]},
+            drift="changed: <file>",
+            drift_advice="use <refresh>\nsecond line",
+            next_actions=["iterate doctor <x>"],
+            doctor={
+                "findings": [
+                    {
+                        "severity": "error",
+                        "check": "<script>check</script>",
+                        "message": "<img src=x onerror=alert(1)>",
+                        "detail": "detail & <b>bold</b>\nline2",
+                    }
+                ]
+            },
+        )
+
+        out = render_html(report)
+
+        assert "<script>check</script>" not in out
+        assert "&lt;script&gt;check&lt;/script&gt;" in out
+        assert "<img src=x" not in out
+        assert "&lt;img src=x onerror=alert(1)&gt;" in out
+        assert "detail &amp; &lt;b&gt;bold&lt;/b&gt;<br>line2" in out
+        assert "&lt;refresh&gt;<br>second line" in out
+        assert "iterate doctor &lt;x&gt;" in out
+        assert "&lt;b&gt;feature&lt;/b&gt;" in out
+        assert "&lt;main&gt;" in out
+        assert "&lt;file&gt;" in out
+        assert '&lt;project&gt;&amp;&quot;x' in out
+
+    def test_html_empty_findings_and_unknown_severity(self) -> None:
+        empty = render_html(self._minimal_report())
+        assert '<p class="empty">— (none)</p>' in empty
+        assert 'class="badge sev-ok"' not in empty
+
+        report = self._minimal_report(
+            doctor={
+                "findings": [
+                    {
+                        "severity": "mystery",
+                        "check": "x",
+                        "message": "m",
+                        "detail": "",
+                    }
+                ]
+            }
+        )
+        out = render_html(report)
+        assert 'class="badge sev-warn"' in out
+        assert ">mystery</span>" in out
+
+    def test_html_renders_trailing_newline_and_is_deterministic(self) -> None:
+        report = self._minimal_report()
+        first = render_html(report)
+        second = render_html(report)
+        assert first == second
+        assert first.endswith("</html>\n")
+
+    def test_html_cli_out_file_and_corrupt_config_exit_code(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        _initialized(tmp_path, capsys)
+        (tmp_path / CONFIG).write_text("goal: [unterminated\n", encoding="utf-8")
+        target = tmp_path / "report.html"
+        capsys.readouterr()
+
+        code, out, err = _report(
+            tmp_path,
+            "--format",
+            "html",
+            "--out",
+            str(target),
+            capsys=capsys,
+        )
+
+        assert code == 1
+        assert out == ""
+        assert "written to" in err
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith("<!DOCTYPE html>\n")
+        assert 'class="card health-err"' in text
+        # Default refusal to overwrite without --force still applies.
+        code2, _out2, err2 = _report(
+            tmp_path,
+            "--format",
+            "html",
+            "--out",
+            str(target),
+            capsys=capsys,
+        )
+        assert code2 == 2
+        assert "refusing to overwrite existing file" in err2
+
+    def test_json_plus_html_format_is_a_usage_error(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        _initialized(tmp_path, capsys)
+
+        code, out, _ = _report(
+            tmp_path, "--json", "--format", "html", capsys=capsys
+        )
+
+        assert code == 2
+        payload = json.loads(out)
+        assert "--json and --format html" in payload["error"]
+
+    def test_html_strict_warning_blocks_with_document_still_emitted(
+        self, tmp_path: Path, capsys
+    ) -> None:
+        _initialized(tmp_path, capsys)
+        with (tmp_path / "pyproject.toml").open("a", encoding="utf-8") as handle:
+            handle.write("\n# drift\n")
+        capsys.readouterr()
+
+        code, out, _ = _report(
+            tmp_path, "--format", "html", "--strict", capsys=capsys
+        )
+
+        assert code == 1
+        assert out.startswith("<!DOCTYPE html>")
+        assert "changed: pyproject.toml" in out
+
+    def test_completion_lists_html_format_choice(self, capsys) -> None:
+        capsys.readouterr()
+        code = cli_main(["completion", "bash"])
+        out = capsys.readouterr().out
+        assert code == 0
+        assert "html" in out
+        assert "junit" in out

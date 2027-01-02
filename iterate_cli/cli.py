@@ -1035,14 +1035,15 @@ def _build_parser() -> argparse.ArgumentParser:
     report_parser = subparsers.add_parser(
         "report",
         parents=[parent],
-        help="Aggregated Markdown/JSON health report for PRs and CI.",
+        help="Aggregated Markdown/JSON/SARIF/JUnit/HTML health report for PRs and CI.",
         description="One read-only command that aggregates status, scan and "
         "doctor into a single document. Default output is GitHub-flavoured "
         "Markdown, ready to paste into a PR/issue or save as a CI artifact; "
-        "--json emits one structured document instead. --out PATH writes the "
-        "document to PATH (stdout by default); --strict makes warnings "
-        "blocking. Exit code is 0 when healthy, 1 when the report is blocking, "
-        "matching `iterate doctor`.",
+        "--json emits one structured document instead. --format selects "
+        "markdown, json, sarif, junit or a self-contained html page. --out "
+        "PATH writes the document to PATH (stdout by default); --strict makes "
+        "warnings blocking. Exit code is 0 when healthy, 1 when the report is "
+        "blocking, matching `iterate doctor`.",
     )
     report_parser.add_argument(
         "--out",
@@ -1070,12 +1071,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     report_parser.add_argument(
         "--format",
-        choices=("markdown", "json", "sarif", "junit"),
+        choices=("markdown", "json", "sarif", "junit", "html"),
         default="markdown",
         help="Output format (default: markdown). 'json' is equivalent to "
         "--json; 'sarif' emits a SARIF 2.1.0 document ready for "
         "github/codeql-action/upload-sarif (Code scanning); 'junit' emits "
-        "JUnit XML for CI test dashboards (warn -> failure, error -> error). "
+        "JUnit XML for CI test dashboards (warn -> failure, error -> error); "
+        "'html' emits one self-contained, offline HTML page (inline CSS, no "
+        "scripts) ready to open in a browser or upload as a CI artifact. "
         "All formats honour --out and the same exit code as the Markdown report.",
     )
     report_annotate = report_parser.add_mutually_exclusive_group()
@@ -2547,7 +2550,7 @@ def _cmd_report(
     github_summary: bool | None = None,
     report_format: str = "markdown",
 ) -> int:
-    """Handle ``iterate report`` — aggregated Markdown/JSON/SARIF/JUnit report.
+    """Handle ``iterate report`` — aggregated Markdown/JSON/SARIF/JUnit/HTML report.
 
     The report itself is built by :mod:`iterate_cli.report`; this handler owns
     the CLI contract: protect iterate's own state files from ``--out``, write
@@ -2573,6 +2576,7 @@ def _cmd_report(
         build_report,
         enabled_from_args,
         github_summary_path,
+        render_html,
         render_markdown,
         report_json,
     )
@@ -2612,6 +2616,8 @@ def _cmd_report(
         from iterate_cli.junit import render_junit
 
         text = render_junit(payload)
+    elif report_format == "html":
+        text = render_html(payload)
     else:
         text = report_json(payload) if json_output else render_markdown(payload)
     code = 1 if payload["summary"]["blocking"] else 0
