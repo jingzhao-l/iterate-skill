@@ -1268,52 +1268,76 @@ async function cleanup(dir) {
  * otherwise fall back to ``python -m pip install --user``. If ``iterate``
  * already exists on PATH, skip entirely.
  */
-async function installCli(pythonBin, sourceDir) {
-  if (commandExists('iterate')) {
-    success('iterate CLI already available.');
+async function installCli(pythonBin, sourceDir, deps = {}) {
+  const {
+    commandExists: hasCommand = commandExists,
+    runCommand: execCommand = runCommand,
+    success: logSuccess = success,
+    warning: logWarning = warning,
+    hint: logHint = hint,
+    step: logStep = step,
+  } = deps;
+
+  if (hasCommand('iterate')) {
+    logSuccess('iterate CLI already available.');
     return;
   }
 
-  step('Installing iterate CLI (for `iterate onboard` / status / refresh)');
-  try {
-    if (commandExists('pipx')) {
-      await runCommand('pipx', ['install', '--force', '.', '-q'], { cwd: sourceDir });
-      success('iterate CLI installed via pipx.');
-    } else {
-      // No pipx: fall back to `pip install --user`. On macOS/Linux this can
-      // fail with a PEP 668 "externally-managed-environment" error (e.g.
-      // Homebrew Python). Detect that and give the user an actionable next
-      // step instead of a generic failure message.
-      try {
-        await runCommand(pythonBin, ['-m', 'pip', 'install', '--user', '--quiet', '.'], {
-          cwd: sourceDir,
-        });
-        success('iterate CLI installed via pip --user.');
-      } catch (err) {
-        const msg = err && err.message ? err.message : '';
-        if (msg.includes('externally-managed')) {
-          warning('System Python is externally managed (PEP 668); `pip install --user` was blocked.');
-          hint('Install pipx and retry:  brew install pipx && pipx install .');
-          hint('Or override the check:  python3 -m pip install --user --break-system-packages .');
-        } else {
-          throw err;
-        }
+  logStep('Installing iterate CLI (for `iterate onboard` / status / refresh)');
+
+  // Fall back to `pip install --user`. On macOS/Linux this can fail with a
+  // PEP 668 "externally-managed-environment" error (e.g. Homebrew Python).
+  // Detect that and give the user an actionable next step instead of a
+  // generic failure message.
+  const installWithPip = async () => {
+    try {
+      await execCommand(pythonBin, ['-m', 'pip', 'install', '--user', '--quiet', '.'], {
+        cwd: sourceDir,
+      });
+      logSuccess('iterate CLI installed via pip --user.');
+    } catch (err) {
+      const msg = err && err.message ? err.message : '';
+      if (msg.includes('externally-managed')) {
+        logWarning('System Python is externally managed (PEP 668); `pip install --user` was blocked.');
+        logHint('Install pipx and retry:  brew install pipx && pipx install .');
+        logHint('Or override the check:  python3 -m pip install --user --break-system-packages .');
+      } else {
+        throw err;
       }
     }
+  };
+
+  try {
+    if (hasCommand('pipx')) {
+      try {
+        await execCommand('pipx', ['install', '--force', '.', '-q'], { cwd: sourceDir });
+        logSuccess('iterate CLI installed via pipx.');
+      } catch (pipxErr) {
+        // pipx being present does not guarantee it works (broken env, no
+        // network for build deps, user cancellation). Try the pip --user
+        // fallback before giving up.
+        const pipxMsg = pipxErr && pipxErr.message ? pipxErr.message : String(pipxErr);
+        logWarning(`pipx install failed (${pipxMsg}); falling back to pip --user.`);
+        await installWithPip();
+      }
+    } else {
+      await installWithPip();
+    }
   } catch (err) {
-    warning(`Could not install iterate CLI: ${err.message}`);
+    const msg = err && err.message ? err.message : String(err);
+    logWarning(`Could not install iterate CLI: ${msg}`);
     // Not on PyPI: the only public install paths are the repo (or its
     // release source dir) — the old "pipx install <repo>" placeholder was not
     // copy-pasteable at all.
-    hint('Install it later with:  pipx install "git+https://github.com/jingzhao-l/iterate-skill.git"');
-    hint('  (or, from a downloaded release/repo root:  pipx install .  /  pip install .)');
+    logHint('Install it later with:  pipx install "git+https://github.com/jingzhao-l/iterate-skill.git"');
+    logHint('  (or, from a downloaded release/repo root:  pipx install .  /  pip install .)');
     return;
   }
 
-  if (commandExists('iterate')) {
-    success('iterate CLI is ready to use.');
+  if (hasCommand('iterate')) {
+    logSuccess('iterate CLI is ready to use.');
   } else {
-    hint('Ensure ~/.local/bin (or pipx bin) is on your PATH.');
+    logHint('Ensure ~/.local/bin (or pipx bin) is on your PATH.');
   }
 }
 
@@ -1436,7 +1460,7 @@ function parseArgs(argv) {
     target: null,
     force: false,
     noCli: false,
-    token: normalizeToken(process.env.GITHUB_TOKEN),
+    token: null,
     // Non-install action requested via -h/--help/-v/--version. bin/cli.js
     // inspects this before running main() and exits 0 without installing.
     mode: null,
@@ -1445,6 +1469,7 @@ function parseArgs(argv) {
     globalExplicit: false,
     targetExplicit: false,
   };
+  let tokenExplicit = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -1527,6 +1552,7 @@ function parseArgs(argv) {
           throw new InstallerError('--token requires a value (a flag was found instead)');
         }
         options.token = normalizeToken(value);
+        tokenExplicit = true;
         if (inlineValue === null) i++;
         break;
       }
@@ -1539,6 +1565,14 @@ function parseArgs(argv) {
         warning(`Ignoring unexpected positional argument: ${arg}`);
         break;
     }
+  }
+
+  // Normalize GITHUB_TOKEN only for an actual install invocation. Doing it
+  // while building the initial options object meant a malformed env token made
+  // `--help` / `--version` throw instead of exiting 0. An explicit `--token`
+  // always overrides the environment value.
+  if (options.mode === null && !tokenExplicit) {
+    options.token = normalizeToken(process.env.GITHUB_TOKEN);
   }
 
   return options;
@@ -1877,6 +1911,7 @@ module.exports = {
   // the exports also keeps them statically reachable for QA/debugging.
   runCommand,
   runPythonInstall,
+  installCli,
   TailBuffer,
   FullBuffer,
   measureTree,

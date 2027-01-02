@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawnSync } = require('node:child_process');
-const { resolveInstallMode, parseChecksums, constantTimeHashEqual, enforceDownloadedSize, parseArgs, buildPythonInstallArgs, isGithubApiUrl, normalizeToken, validateTokenShape, buildAuthFlags, InstallerError, runCommand, runPythonInstall, signaturePolicyError, allowUnsigned, ALLOW_UNSIGNED_ENV, selectSkillRelease } = require('../lib/installer');
+const { resolveInstallMode, parseChecksums, constantTimeHashEqual, enforceDownloadedSize, parseArgs, buildPythonInstallArgs, isGithubApiUrl, normalizeToken, validateTokenShape, buildAuthFlags, InstallerError, runCommand, runPythonInstall, installCli, signaturePolicyError, allowUnsigned, ALLOW_UNSIGNED_ENV, selectSkillRelease } = require('../lib/installer');
 
 // 64-char lowercase hex digest, as sha256 actually produces.
 const H = 'a'.repeat(64);
@@ -370,6 +370,39 @@ async function run() {
 
   console.log('mode.test.js: all normalizeToken tests passed');
 
+  // parseArgs: a malformed GITHUB_TOKEN in the environment must not break
+  // `--help` / `--version`; it is normalized only when an install actually
+  // runs. Explicit --token overrides the environment value.
+  const prevGithubToken = process.env.GITHUB_TOKEN;
+  try {
+    process.env.GITHUB_TOKEN = 'bad\ntoken';
+    assert.strictEqual(parseArgs(['--help']).mode, 'help', '--help must ignore malformed env token');
+    assert.strictEqual(parseArgs(['--help']).token, null, '--help must not normalize env token');
+    assert.strictEqual(parseArgs(['--version']).mode, 'version', '--version must ignore malformed env token');
+    assert.throws(
+      () => parseArgs([]),
+      (err) => err instanceof InstallerError && /whitespace or control/.test(err.message),
+      'normal invocation must still reject a malformed env token',
+    );
+    assert.strictEqual(
+      parseArgs(['--token', '  gh_explicit  ']).token,
+      'gh_explicit',
+      'explicit --token must override a malformed env token',
+    );
+
+    process.env.GITHUB_TOKEN = '  gh_env_token  ';
+    assert.strictEqual(parseArgs([]).token, 'gh_env_token', 'valid env token must still be normalized');
+    assert.strictEqual(
+      parseArgs(['--token', 'gh_explicit']).token,
+      'gh_explicit',
+      'explicit --token must override a valid env token',
+    );
+  } finally {
+    if (prevGithubToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = prevGithubToken;
+  }
+  console.log('mode.test.js: all relaxed token deferral tests passed');
+
   // validateTokenShape: parity with install.py's _validate_github_token — a
   // typo'd PAT must fail fast (clear message) instead of a later 401/403.
   // Accepts blank (no token) and the documented prefixes; rejects bad shapes.
@@ -497,6 +530,8 @@ async function run() {
     fs.rmSync(killSelf, { force: true });
   }
 
+  await testInstallCli();
+
   testEnforceDownloadedSize();
   testSignaturePolicy();
   testSelectSkillRelease();
@@ -545,6 +580,21 @@ function testCliBoundary() {
   assert.strictEqual(version.status, 0, `--version must exit 0, got ${version.status}`);
   assert.ok(version.stdout.includes('iterate-skill-installer'), 'version prints the package name');
 
+  // A malformed GITHUB_TOKEN must never break --help / --version.
+  const badEnv = { ...process.env, GITHUB_TOKEN: 'bad\ntoken' };
+  for (const flag of ['--help', '--version']) {
+    const res = spawnSync(process.execPath, [cliPath, flag], {
+      encoding: 'utf8',
+      cwd: originalCwd,
+      env: badEnv,
+    });
+    assert.strictEqual(
+      res.status,
+      0,
+      `${flag} with malformed GITHUB_TOKEN must exit 0, got ${res.status}: ${res.stderr}`,
+    );
+  }
+
   // A hard argument error must exit non-zero with a clean message and no
   // unhandled-rejection stack trace.
   for (const bad of [['--ai', '--force'], ['--ai'], ['--target', '--global']]) {
@@ -560,6 +610,105 @@ function testCliBoundary() {
       `the failure message must say which flag needs a value: ${JSON.stringify(result.stderr)}`,
     );
   }
+}
+
+async function testInstallCli() {
+  const makeLogs = () => {
+    const logs = { success: [], warning: [], hint: [], step: [] };
+    return {
+      logs,
+      deps: {
+        success: (m) => logs.success.push(m),
+        warning: (m) => logs.warning.push(m),
+        hint: (m) => logs.hint.push(m),
+        step: (m) => logs.step.push(m),
+      },
+    };
+  };
+
+  // 1) pipx present and succeeds: no pip fallback attempted.
+  {
+    const { logs, deps } = makeLogs();
+    const calls = [];
+    await installCli('python3', '/src', {
+      ...deps,
+      commandExists: (cmd) => cmd === 'pipx',
+      runCommand: async (cmd, args) => { calls.push([cmd, args]); },
+    });
+    assert.strictEqual(calls.length, 1, 'pipx success must not fall back to pip');
+    assert.strictEqual(calls[0][0], 'pipx');
+    assert.ok(logs.success.some((m) => /installed via pipx/.test(m)), `expected pipx success, got ${JSON.stringify(logs)}`);
+  }
+
+  // 2) pipx present but fails -> falls back to python -m pip install --user.
+  {
+    const { logs, deps } = makeLogs();
+    const calls = [];
+    await installCli('python3', '/src', {
+      ...deps,
+      commandExists: (cmd) => cmd === 'pipx',
+      runCommand: async (cmd, args) => {
+        calls.push([cmd, args]);
+        if (cmd === 'pipx') throw new Error('pipx exploded');
+      },
+    });
+    assert.strictEqual(calls.length, 2, 'pipx failure must trigger pip fallback');
+    assert.strictEqual(calls[1][0], 'python3');
+    assert.deepStrictEqual(calls[1][1], ['-m', 'pip', 'install', '--user', '--quiet', '.']);
+    assert.ok(logs.warning.some((m) => /pipx install failed/.test(m)), `expected pipx warning, got ${JSON.stringify(logs)}`);
+    assert.ok(logs.success.some((m) => /installed via pip --user/.test(m)), `expected pip success, got ${JSON.stringify(logs)}`);
+  }
+
+  // 3) pipx fails and pip is blocked by PEP 668: actionable guidance, no generic error.
+  {
+    const { logs, deps } = makeLogs();
+    const calls = [];
+    await installCli('python3', '/src', {
+      ...deps,
+      commandExists: (cmd) => cmd === 'pipx',
+      runCommand: async (cmd) => {
+        calls.push(cmd);
+        if (cmd === 'pipx') throw new Error('pipx exploded');
+        throw new Error('error: externally-managed-environment');
+      },
+    });
+    assert.deepStrictEqual(calls, ['pipx', 'python3']);
+    assert.ok(logs.warning.some((m) => /externally managed \(PEP 668\)/.test(m)), JSON.stringify(logs));
+    assert.ok(logs.hint.some((m) => /brew install pipx/.test(m)), JSON.stringify(logs));
+    assert.ok(logs.hint.some((m) => /--break-system-packages/.test(m)), JSON.stringify(logs));
+    assert.ok(!logs.warning.some((m) => /Could not install iterate CLI/.test(m)), 'PEP 668 is handled, not generic failure');
+  }
+
+  // 4) pipx fails and pip fails generically: non-fatal, generic warning + hints.
+  {
+    const { logs, deps } = makeLogs();
+    await installCli('python3', '/src', {
+      ...deps,
+      commandExists: (cmd) => cmd === 'pipx',
+      runCommand: async (cmd) => {
+        if (cmd === 'pipx') throw new Error('pipx exploded');
+        throw new Error('network boom');
+      },
+    });
+    assert.ok(logs.warning.some((m) => m === 'Could not install iterate CLI: network boom'), JSON.stringify(logs));
+    assert.ok(logs.hint.some((m) => /Install it later/.test(m)), JSON.stringify(logs));
+  }
+
+  // 5) pipx absent: pip --user is used directly and success is reported.
+  {
+    const { logs, deps } = makeLogs();
+    const calls = [];
+    await installCli('python3', '/src', {
+      ...deps,
+      commandExists: () => false,
+      runCommand: async (cmd, args) => { calls.push([cmd, args]); },
+    });
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0][0], 'python3');
+    assert.ok(logs.success.some((m) => /installed via pip --user/.test(m)), JSON.stringify(logs));
+  }
+
+  console.log('mode.test.js: all installCli fallback tests passed');
 }
 
 run().catch((err) => {
