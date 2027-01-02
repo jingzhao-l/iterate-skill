@@ -216,6 +216,11 @@ class OnboardingData:
     #: reason as ``mode``.
     invariants: dict[str, Any] | None = None
     personalization: PersonalizationData | None = None
+    #: True when a returning user declined the basic-config update and only
+    #: completed personalization. Signals writers to save personalization
+    #: alone (preserving AI-maintained ITERATE.md content, completion metadata
+    #: and fingerprints) instead of regenerating all onboarding artifacts.
+    personalization_only: bool = False
 
     def completed_at(self) -> str:
         """ISO 8601 timestamp of onboarding completion."""

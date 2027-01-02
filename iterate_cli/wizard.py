@@ -299,6 +299,11 @@ def _returning_user_flow(
         )
         if personalization is not None:
             data.personalization = personalization
+            if not update_basic:
+                # Basic config update was declined: persist personalization
+                # only, leaving AI-maintained ITERATE.md content and
+                # onboarding metadata untouched.
+                data.personalization_only = True
         elif not update_basic:
             # User declined basic update AND cancelled personalization: nothing to write.
             tui.empty_line()

@@ -1963,6 +1963,31 @@ def _cmd_onboard(project_root: Path) -> int:
         # that was accepted but then aborted).
         return 1
 
+    if data.personalization_only and data.personalization is not None:
+        # Returning user declined the basic-config update and only completed
+        # personalization. Save personalization transactionally without
+        # calling write_onboarding_outputs, which would regenerate the
+        # AI-maintained ITERATE.md section, refresh timestamps/fingerprints,
+        # and create .onboard-* backups the user did not ask for.
+        from iterate_cli.personalize import CorruptConfigError, save_personalization
+
+        try:
+            config_path, iterate_md_path = save_personalization(
+                project_root, data.personalization
+            )
+        except CorruptConfigError as exc:
+            tui.error(str(exc))
+            tui.hint("Run `iterate doctor` for details.", indent=2)
+            return 1
+        except (OSError, UnicodeDecodeError) as exc:
+            tui.error(f"Failed to write personalization: {exc}")
+            return 1
+        tui.empty_line()
+        tui.success("Personalization saved!")
+        tui.key_value("Updated", str(config_path))
+        tui.key_value("Updated", str(iterate_md_path))
+        return 0
+
     # Preserve the user-owned section of ITERATE.md when re-onboarding an
     # existing project, so manual edits and personalization content survive.
     existing_md: str | None = None

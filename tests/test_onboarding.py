@@ -4577,6 +4577,36 @@ class TestReturningUserPreservesData:
         assert result is not None
         assert result.personalization is not None
         assert "legacy/**" in result.personalization.protected_paths
+        # Declined basic update → personalization-only (must not regenerate
+        # ITERATE.md AI section / timestamps / fingerprints on write).
+        assert result.personalization_only is True
+
+    def test_basic_update_with_personalization_is_not_personalization_only(
+        self, fake_project: Path, monkeypatch
+    ) -> None:
+        """Accepting the basic update must still write full onboarding output."""
+        data = _build_onboarding_data(fake_project)
+        write_onboarding_outputs(data, fake_project)
+
+        refetched = _build_onboarding_data(fake_project)
+        monkeypatch.setattr(
+            "iterate_cli.wizard._run_basic_wizard",
+            lambda project_root, input_func, existing=None: refetched,
+        )
+        # update basic (y) -> accept personalization (y), then cancel inside
+        # the personalize wizard so the basic update path is isolated.
+        monkeypatch.setattr(
+            "iterate_cli.personalize.run_personalize_wizard",
+            lambda *a, **k: None,
+        )
+        from iterate_cli.wizard import _returning_user_flow
+
+        responses = iter(["y", "y"])
+        result = _returning_user_flow(
+            fake_project, input_func=lambda _q: next(responses)
+        )
+        assert result is refetched
+        assert result.personalization_only is False
 
     def test_load_existing_onboarding_data_logs_error(self, fake_project: Path, capsys) -> None:
         """_load_existing_onboarding_data should log errors, not silently swallow."""
@@ -4716,6 +4746,97 @@ class TestReturningUserPreservesData:
         )
         assert result is refetched
         assert result is not NO_CHANGES_NEEDED
+
+
+class TestCmdOnboardPersonalizationOnly:
+    """Returning-user onboard with only personalization must not touch onboarding metadata.
+
+    Regression: declining the basic-config update but completing
+    personalization went through ``write_onboarding_outputs``, regenerating
+    the AI-maintained ITERATE.md section, refreshing completed_at/fingerprints
+    and creating ``.onboard-*`` backups.
+    """
+
+    def _seed_with_sentinels(self, fake_project: Path) -> tuple[str, str]:
+        data = _build_onboarding_data(fake_project)
+        write_onboarding_outputs(data, fake_project)
+        md_path = fake_project / "ITERATE.md"
+        md = md_path.read_text(encoding="utf-8")
+        assert AI_END_MARKER in md
+        md = md.replace(
+            AI_END_MARKER,
+            "- AI-SENTINEL-KEEP-ME\n\n" + AI_END_MARKER,
+            1,
+        )
+        md = md.replace(
+            USER_START_MARKER,
+            USER_START_MARKER + "\n\nMANUAL-USER-NOTE-KEEP-ME",
+            1,
+        )
+        md_path.write_text(md, encoding="utf-8")
+        config_text = (fake_project / "iterate.config.yaml").read_text(encoding="utf-8")
+        return md, config_text
+
+    def test_personalization_only_preserves_ai_section_metadata_and_backups(
+        self, fake_project: Path, monkeypatch, capsys
+    ) -> None:
+        _, config_before = self._seed_with_sentinels(fake_project)
+        config_before_data = yaml.safe_load(config_before)
+        assert config_before_data["onboarding"]["completed_at"]
+
+        returned = _build_onboarding_data(fake_project)
+        returned.personalization = PersonalizationData(
+            protected_paths=["legacy/**"],
+            iterate_notes=["returning-user note"],
+        )
+        returned.personalization_only = True
+        monkeypatch.setattr("iterate_cli.cli.run_wizard", lambda project_root: returned)
+
+        ret = cli_main(["onboard", "-p", str(fake_project)])
+        assert ret == 0
+        out = capsys.readouterr().out
+        assert "Personalization saved!" in out
+
+        md_after = (fake_project / "ITERATE.md").read_text(encoding="utf-8")
+        assert "- AI-SENTINEL-KEEP-ME" in md_after
+        assert "MANUAL-USER-NOTE-KEEP-ME" in md_after
+        assert "returning-user note" in md_after
+
+        config_after = yaml.safe_load(
+            (fake_project / "iterate.config.yaml").read_text(encoding="utf-8")
+        )
+        assert (
+            config_after["onboarding"]["completed_at"]
+            == config_before_data["onboarding"]["completed_at"]
+        )
+        assert config_after.get("fingerprints") == config_before_data.get("fingerprints")
+        assert config_after["personalization"]["protected_paths"] == ["legacy/**"]
+
+        # No .onboard-* backups; personalization-only uses .personalize-*.
+        onboard_backups = sorted(fake_project.glob("*.onboard-*"))
+        assert onboard_backups == []
+        assert sorted(fake_project.glob("*.personalize-*"))
+
+    def test_personalization_only_corrupt_config_exits_one(
+        self, fake_project: Path, monkeypatch, capsys
+    ) -> None:
+        data = _build_onboarding_data(fake_project)
+        write_onboarding_outputs(data, fake_project)
+        (fake_project / "iterate.config.yaml").write_text(
+            "dimensions: [unclosed bracket\n", encoding="utf-8"
+        )
+        md_before = (fake_project / "ITERATE.md").read_text(encoding="utf-8")
+
+        returned = _build_onboarding_data(fake_project)
+        returned.personalization = PersonalizationData(protected_paths=["legacy/**"])
+        returned.personalization_only = True
+        monkeypatch.setattr("iterate_cli.cli.run_wizard", lambda project_root: returned)
+
+        ret = cli_main(["onboard", "-p", str(fake_project)])
+        assert ret == 1
+        captured = capsys.readouterr()
+        assert "iterate doctor" in captured.out + captured.err
+        assert (fake_project / "ITERATE.md").read_text(encoding="utf-8") == md_before
 
 
 # ---------------------------------------------------------------------------
