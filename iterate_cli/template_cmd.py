@@ -182,7 +182,7 @@ def read_template(name: str) -> tuple[str, str, str] | None:
         return None
     try:
         content = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return canonical, content, str(path)
 

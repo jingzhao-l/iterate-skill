@@ -123,6 +123,87 @@ class TestRegistry:
         assert all(not item["exists"] for item in items)
 
 
+class TestCorruptTemplateFile:
+    """Non-UTF-8/corrupt template files must be treated as unreadable.
+
+    Regression: ``read_template`` caught only ``OSError``, so a corrupt
+    bundled template crashed ``show`` / ``apply`` (human and ``--json``) with
+    an uncaught ``UnicodeDecodeError`` traceback.
+    """
+
+    def _corrupt_dir(self, tmp_path: Path) -> Path:
+        template_dir = tmp_path / "templates"
+        template_dir.mkdir()
+        for name in TEMPLATE_REGISTRY:
+            (template_dir / name).write_bytes(b"\xff\xfe\x80not utf-8")
+        return template_dir
+
+    def test_read_template_returns_none_for_invalid_utf8(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from iterate_cli import template_cmd
+
+        template_dir = self._corrupt_dir(tmp_path)
+        monkeypatch.setattr(template_cmd, "_TEMPLATE_DIRS", (template_dir,))
+        assert read_template("ci-workflow.yml") is None
+        assert read_template("ci") is None
+
+    def test_show_corrupt_template_human_is_install_error(
+        self, tmp_path, monkeypatch, capsys
+    ) -> None:
+        from iterate_cli import template_cmd
+
+        template_dir = self._corrupt_dir(tmp_path)
+        monkeypatch.setattr(template_cmd, "_TEMPLATE_DIRS", (template_dir,))
+        capsys.readouterr()
+        code = template_cmd.run_template("show", "ci")
+        captured = capsys.readouterr()
+        assert code == 1
+        assert "missing from this installation" in captured.err
+        assert "Reinstall" in captured.out
+
+    def test_show_corrupt_template_json_is_single_document(
+        self, tmp_path, monkeypatch, capsys
+    ) -> None:
+        from iterate_cli import template_cmd
+
+        template_dir = self._corrupt_dir(tmp_path)
+        monkeypatch.setattr(template_cmd, "_TEMPLATE_DIRS", (template_dir,))
+        capsys.readouterr()
+        code = template_cmd.run_template("show", "ci", json_output=True)
+        captured = capsys.readouterr()
+        assert code == 1
+        payload = json.loads(captured.out)
+        assert payload["template"] == "ci-workflow.yml"
+        assert "missing from this installation" in payload["error"]
+        assert "Reinstall" in payload["hint"]
+        assert "Traceback" not in captured.err
+
+    def test_apply_corrupt_template_json_writes_nothing(
+        self, tmp_path, monkeypatch, capsys
+    ) -> None:
+        from iterate_cli import template_cmd
+
+        template_dir = self._corrupt_dir(tmp_path)
+        monkeypatch.setattr(template_cmd, "_TEMPLATE_DIRS", (template_dir,))
+        project = tmp_path / "proj"
+        project.mkdir()
+        capsys.readouterr()
+        code = template_cmd.run_template(
+            "apply", "ci", json_output=True, project_root=project
+        )
+        captured = capsys.readouterr()
+        assert code == 1
+        payload = json.loads(captured.out)
+        assert payload["ok"] is False
+        assert payload["action"] == "apply"
+        assert payload["template"] == "ci-workflow.yml"
+        assert "missing from this installation" in payload["error"]
+        assert "Reinstall" in payload["hint"]
+        assert not (project / ".github").exists()
+        assert list(project.iterdir()) == []
+
+
 class TestCliTemplate:
     def test_default_action_lists_templates(self, capsys) -> None:
         capsys.readouterr()
