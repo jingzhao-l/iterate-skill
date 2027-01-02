@@ -515,7 +515,10 @@ class TestBackupCli:
         assert "Restored" in out
         assert (tmp_path / CONFIG_YAML).read_text(encoding="utf-8") == "goal: fix bugs\n"
         # The pre-restore backup is listed so the undo path is discoverable.
-        assert "restore-2026" in out
+        # Do not hard-code the year: the backup stamp uses the current UTC
+        # date, so a literal "restore-2026" assertion breaks every new year.
+        assert "restore-" in out
+        assert len(list(tmp_path.glob(f"{CONFIG_YAML}.restore-*"))) == 1
 
     def test_restore_json_success(self, tmp_path, capsys) -> None:
         backup = _write_backup(tmp_path, CONFIG_YAML, "goal: fix bugs\n", "configset")
